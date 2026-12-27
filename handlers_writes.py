@@ -16,12 +16,13 @@ from app import (
     ambiguous,
     chat,
     known_repos,
-    load_repo_memory,
+    load_repo_summaries,
     pick,
     safe_err,
     sanitize_note,
     save_entries,
 )
+from memory_client import memory_api
 from handlers_params import (
     AddNoteParams,
     DeleteNoteParams,
@@ -50,25 +51,24 @@ async def fn_add_note(ctx, params: AddNoteParams) -> ActionResult:
         return ActionResult.error("The note is empty after sanitising — nothing stored.")
 
     try:
-        indexes, mems = await load_repo_memory(ctx)
-        chosen = pick(mems, params.repo)
+        rows, _ = await load_repo_summaries(ctx)
+        chosen = pick(rows, params.repo)
         if chosen is None:
-            # No note-set yet for this repo: fall back to a known indexed repo.
-            idx = pick(indexes, params.repo)
-            if idx is None:
-                pool = mems + indexes
-                many = ambiguous(pool, params.repo)
-                if many:
-                    return ActionResult.error(
-                        f"'{params.repo}' fits several repos -- pass one's key or full path: {known_repos(many)}")
+            many = ambiguous(rows, params.repo)
+            if many:
                 return ActionResult.error(
-                    f"No repo matches '{params.repo}'. Known: {known_repos(pool)}"
-                    if params.repo else
-                    "No repos known yet — open one in the Webbee terminal agent first.")
-            repo_key, entries, version = idx.get("_repo_key", ""), [], None
-        else:
-            repo_key, entries = chosen.get("_repo_key", ""), list(chosen.get("entries") or [])
-            version = chosen.get("_version")
+                    f"'{params.repo}' fits several repos -- pass one's key or full path: {known_repos(many)}")
+            return ActionResult.error(
+                f"No repo matches '{params.repo}'. Known: {known_repos(rows)}"
+                if params.repo else
+                "No repos known yet — open one in the Webbee terminal agent first.")
+        repo_key = str(chosen.get("_repo_key") or chosen.get("repo_key") or "")
+        entries, version = [], None
+        if chosen.get("has_notes"):
+            doc = await memory_api(ctx).repo(repo_key) or {}
+            if isinstance(doc, dict) and isinstance(doc.get("entries"), list):
+                entries = list(doc["entries"])
+                version = doc.get("version")
 
         now = int(time.time())
         # Upsert like the kernel distiller: a re-stated fact refreshes, never duplicates.

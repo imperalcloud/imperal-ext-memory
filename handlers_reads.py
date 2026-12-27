@@ -14,9 +14,8 @@ from app import (
     age,
     chat,
     known_repos,
-    load_indexes,
-    load_repo_memory,
-    pick,
+    load_one_repo,
+    load_repo_summaries,
     repo_name,
     safe_err,
 )
@@ -33,44 +32,41 @@ from models import NoteListResponse, RepoIndexRecord, RepoListResponse
                  "Works on every surface (panel, Telegram, terminal)."),
 )
 async def fn_list_repos(ctx, params: EmptyParams) -> ActionResult:
-    """Inventory of the caller's repo memory: index + notes, merged per repo."""
+    """Lightweight inventory of the caller's repo memory: names & counts only."""
     uid = _user_id(ctx)
     if not uid:
         return ActionResult.error("Could not identify the calling user.")
     try:
-        indexes, memories = await load_repo_memory(ctx)
+        summaries, _ = await load_repo_summaries(ctx)
     except Exception as e:
         return ActionResult.error(f"Failed to read repo memory: {safe_err(e)}")
 
-    notes_by_key = {m["_repo_key"]: m for m in memories}
     rows: list[dict] = []
-    for d in indexes:
-        key = d.get("_repo_key", "")
-        mem = notes_by_key.pop(key, None)
-        rows.append({
-            "repo_key": key,
-            "repo_root": d.get("repo_root"),
-            "file_count": d.get("file_count"),
-            "languages": d.get("languages"),
-            "symbol_kinds": d.get("symbol_kinds"),
-            "embedded_chunks": d.get("embedded_chunks"),
-            "vectors_ready": d.get("vectors_ready"),
-            "note_count": len(mem.get("entries") or []) if mem else 0,
-            "git_ref": (d.get("git_ref") or "")[:12],
-            "branch": d.get("branch"),
-            "indexed": age(d.get("updated_at")),
-            "has_index": True,
-            "has_notes": bool(mem),
-        })
-    # Notes with no matching index — real and worth surfacing, not hidden.
-    for key, mem in notes_by_key.items():
-        rows.append({
-            "repo_key": key,
-            "note_count": len(mem.get("entries") or []),
-            "indexed": "no index",
-            "has_index": False,
-            "has_notes": True,
-        })
+    for s in summaries:
+        if s.get("has_index"):
+            rows.append({
+                "repo_key": s.get("repo_key", ""),
+                "repo_root": s.get("repo_root"),
+                "file_count": s.get("file_count"),
+                "languages": s.get("languages"),
+                "symbol_kinds": s.get("symbol_kinds"),
+                "embedded_chunks": s.get("embedded_chunks"),
+                "vectors_ready": s.get("vectors_ready"),
+                "note_count": s.get("note_count") or 0,
+                "git_ref": (s.get("git_ref") or "")[:12],
+                "branch": s.get("branch"),
+                "indexed": s.get("indexed") or "unknown",
+                "has_index": True,
+                "has_notes": bool(s.get("has_notes")),
+            })
+        else:
+            rows.append({
+                "repo_key": s.get("repo_key", ""),
+                "note_count": s.get("note_count") or 0,
+                "indexed": "no index",
+                "has_index": False,
+                "has_notes": True,
+            })
 
     if not rows:
         return ActionResult.success(
@@ -101,23 +97,27 @@ async def fn_list_repos(ctx, params: EmptyParams) -> ActionResult:
                  "semantic-search status, and the exact commit the index was built at."),
 )
 async def fn_get_index(ctx, params: RepoParams) -> ActionResult:
-    """The full structural map Webbee holds for one repository."""
+    """The full structural map Webbee holds for one repository (loaded on demand)."""
     uid = _user_id(ctx)
     if not uid:
         return ActionResult.error("Could not identify the calling user.")
     try:
-        indexes = await load_indexes(ctx)
+        chosen, _ = await load_one_repo(ctx, params.repo)
     except Exception as e:
         return ActionResult.error(f"Failed to read the code index: {safe_err(e)}")
-    if not indexes:
-        return ActionResult.success(
-            data={},
-            summary=("No code index yet. Open the repo in the Webbee terminal agent — "
-                     "the index it builds becomes readable here."))
-    chosen = pick(indexes, params.repo)
     if chosen is None:
+        try:
+            summaries, _ = await load_repo_summaries(ctx)
+        except Exception as e:
+            return ActionResult.error(f"Failed to read the code index: {safe_err(e)}")
+        indexed = [s for s in summaries if s.get("has_index")]
+        if not indexed:
+            return ActionResult.success(
+                data={},
+                summary=("No code index yet. Open the repo in the Webbee terminal agent — "
+                         "the index it builds becomes readable here."))
         return ActionResult.error(
-            f"No indexed repo matches '{params.repo}'. Known: {known_repos(indexes)}")
+            f"No indexed repo matches '{params.repo}'. Known: {known_repos(indexed)}")
 
     d = {k: v for k, v in chosen.items() if not k.startswith("_")}
     d["repo_key"] = chosen.get("_repo_key", "")

@@ -11,22 +11,24 @@ import logging
 
 from imperal_sdk import ui
 
-from app import _user_id, age, ext, load_everything, repo_name
-from memory_client import memory_api
+from app import _user_id, age, ext, load_everything, load_repo_summaries, repo_name
 from memory_places import describe, is_orphan, place_title, places, repo_key_of
-from panels_common import _empty, _err, _inventory, _nav
+from panels_common import _empty, _err, _nav
 
 log = logging.getLogger("memory-index")
+
+_SIDEBAR_REPOS_CAP = 60
+_SIDEBAR_LEFTOVERS_CAP = 30
 
 
 @ext.panel("repos", slot="left", title="Memory & Index", icon="BrainCircuit", refresh="manual")
 async def repos_panel(ctx, **kwargs):
-    """Inventory of every repository Webbee holds memory for."""
+    """Inventory of every repository Webbee holds memory for (names & counts only)."""
     uid = _user_id(ctx)
     if not uid:
         return _err("Could not identify you — reopen the panel.")
     try:
-        rows = await _inventory(ctx)
+        rows, catalog = await load_repo_summaries(ctx)
     except Exception as e:
         log.error("repos panel load error: %s", e)
         return _err("Could not load your repo memory — try again shortly.")
@@ -36,27 +38,22 @@ async def repos_panel(ctx, **kwargs):
     listing = await load_everything(ctx)
     everything = ui.Button(label="Everything Webbee holds", variant="primary", icon="Database",
                            on_click=_nav(section="everything"))
+    all_orphans = [p for p in places(listing) if is_orphan(p)]
     leftovers = [ui.ListItem(
         id=str(p.get("place")), title=place_title(p),
         subtitle=(f"code index deleted — memory left over · {int(p.get('total') or 0):,} records: "
                   f"{describe(p.get('counts') or {}, limit=3)}"),
         on_click=_nav(repo=repo_key_of(p)))
-        for p in places(listing) if is_orphan(p)]
+        for p in all_orphans[:_SIDEBAR_LEFTOVERS_CAP]]
 
     if not rows:
         empty = _empty(
             "No repo memory yet",
             "Open a repository in the Webbee terminal agent. The code index it "
             "builds and the notes it distils show up here automatically.")
-        extra = [ui.Section(title="Memory left from deleted repos", children=[ui.List(items=leftovers)])] \
-            if leftovers else []
+        extra = [ui.Section(title=f"Memory left from deleted repos ({len(all_orphans)})",
+                            children=[ui.List(items=leftovers)])] if leftovers else []
         return ui.Stack(direction="v", gap=2, children=[empty, everything, *extra])
-
-    try:   # the vault's code catalog: where each repo lives, how it is reached, how fresh it is
-        catalog = {str(c.get("repo_key")): c for c in ((await memory_api(ctx).code_repos()) or {}).get("repos") or []
-                   if isinstance(c, dict)}
-    except Exception:
-        catalog = {}
 
     indexed = sum(1 for r in rows if r["has_index"])
     noted = sum(1 for r in rows if r["has_notes"])
@@ -82,7 +79,7 @@ async def repos_panel(ctx, **kwargs):
     ]
 
     items = []
-    for r in rows:
+    for r in rows[:_SIDEBAR_REPOS_CAP]:
         badges = []
         c = catalog.get(r["repo_key"])
         if c is not None:
@@ -107,8 +104,19 @@ async def repos_panel(ctx, **kwargs):
             on_click=_nav(repo=r["repo_key"]),
         ))
 
-    children.append(ui.Section(title="Repositories", children=[ui.List(items=items)]))
+    repo_section_children: list = [ui.List(items=items)]
+    if len(rows) > _SIDEBAR_REPOS_CAP:
+        repo_section_children.append(ui.Text(
+            content=f"Showing {_SIDEBAR_REPOS_CAP} of {len(rows)} repos. Open 'Everything Webbee holds' to browse all."))
+    children.append(ui.Section(title=f"Repositories ({len(rows)})", children=repo_section_children))
     if leftovers:
-        children.append(ui.Section(title="Memory left from deleted repos",
-                                   children=[ui.List(items=leftovers)]))
+        left_children: list = [ui.List(items=leftovers)]
+        if len(all_orphans) > _SIDEBAR_LEFTOVERS_CAP:
+            left_children.append(ui.Button(
+                label=f"View all {len(all_orphans)} leftover repos",
+                variant="ghost", size="sm",
+                on_click=_nav(section="everything"),
+            ))
+        children.append(ui.Section(title=f"Memory left from deleted repos ({len(all_orphans)})",
+                                   children=left_children))
     return ui.Stack(direction="v", gap=2, children=children)

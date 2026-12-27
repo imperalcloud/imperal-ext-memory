@@ -14,7 +14,7 @@ from imperal_sdk import ui
 from app import (
     MAX_ENTRIES,
     NOTE_CHARS,
-    load_repo_memory,
+    load_repo_summaries,
 )
 from panels_common import _err, _nav
 
@@ -42,15 +42,15 @@ async def storage_body(ctx, back_repo: str = ""):
     is nothing to go back to.
     """
     try:
-        indexes, memories = await load_repo_memory(ctx)
+        rows, _ = await load_repo_summaries(ctx)
     except Exception as e:
         log.error("storage panel load error: %s", e)
         return _err("Could not read your storage summary — try again shortly.")
 
-    index_keys = {d.get("_repo_key", "") for d in indexes}
-    note_keys = {m.get("_repo_key", "") for m in memories}
-    total_notes = sum(len([e for e in (m.get("entries") or []) if isinstance(e, dict)])
-                      for m in memories)
+    index_keys = {r["repo_key"] for r in rows if r.get("has_index") and r.get("repo_key")}
+    note_keys = {r["repo_key"] for r in rows if r.get("has_notes") and r.get("repo_key")}
+    total_notes = sum(int(r.get("note_count") or 0) for r in rows)
+    total_chunks = sum(int(r.get("embedded_chunks") or 0) for r in rows if r.get("has_index"))
     orphans = sorted(note_keys - index_keys)
 
     stores = [
@@ -90,7 +90,7 @@ async def storage_body(ctx, back_repo: str = ""):
                         {"key": "Updates", "value": "together with the index"},
                         {"key": "Used for", "value": "finding code by meaning, not just by name"},
                         {"key": "Your chunks",
-                         "value": str(sum(d.get("embedded_chunks") or 0 for d in indexes))},
+                         "value": str(total_chunks)},
                     ]),
                 ])),
         ui.Card(title="4. Everything else Webbee holds",

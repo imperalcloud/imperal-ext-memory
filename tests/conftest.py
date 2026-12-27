@@ -184,6 +184,14 @@ class FakeMemoryClient:
         f = self._mine().get(repo_key) or {}
         return {"repo_key": repo_key, "map": f.get("index")}
 
+    async def code_repos(self) -> dict:
+        self._log("code_repos")
+        return {"repos": list(getattr(self._gw, "code_repos", {}).get(self._uid, [])), "machines": []}
+
+    async def code_graph(self, repo_key: str, limit: int = 2000) -> dict:
+        self._log("code_graph", repo_key)
+        return dict(getattr(self._gw, "code_graphs", {}).get(self._uid, {}).get(repo_key) or {})
+
     async def facts(self) -> dict:
         self._log("facts")
         return {"facts": [dict(f) for f in self._gw.facts.get(self._uid, [])]}

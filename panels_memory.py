@@ -35,7 +35,7 @@ import logging
 
 from imperal_sdk import ui
 
-from app import _user_id, ext, load_everything, load_repo_memory, pick, repo_name
+from app import _user_id, ext, load_everything, load_one_repo, repo_name
 from panels_cards import _index_card, _notes_card
 from panels_everything import everything_body, place_card
 from panels_common import _back, _empty, _err, _nav
@@ -116,19 +116,17 @@ async def memory_panel(ctx, **kwargs):
     # ── The overview (root of the back chain) ───────────────────────────────
     if not want:
         try:
-            return await overview_body(ctx)
+            return await overview_body(ctx, page=_pos(kwargs.get("page")) or 1)
         except Exception as e:
             log.error("overview load error: %s", e)
             return _err("Could not load your repo memory — try again shortly.")
 
     try:
-        indexes, memories = await load_repo_memory(ctx)
+        idx, mem = await load_one_repo(ctx, want)
     except Exception as e:
         log.error("memory panel load error: %s", e)
         return _err("Could not load this repo's memory — try again shortly.")
 
-    idx = pick(indexes, want)
-    mem = pick(memories, want)
     if idx is None and mem is None:
         # Memory left over from a repo whose index is gone is still memory:
         # show it as its place, never as "nothing stored".

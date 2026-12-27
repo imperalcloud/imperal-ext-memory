@@ -28,7 +28,7 @@ from app import (
     chat,
     known_repos,
     load_everything,
-    load_repo_memory,
+    load_repo_summaries,
     pick,
     purge_repo,
     repo_name,
@@ -80,41 +80,37 @@ async def fn_delete_repo(ctx, params: DeleteRepoParams) -> ActionResult:
             "so it is never applied to a guessed default.")
 
     try:
-        indexes, memories = await load_repo_memory(ctx)
+        rows, _ = await load_repo_summaries(ctx)
     except Exception as e:
         return ActionResult.error(f"Failed to read repo memory: {safe_err(e)}")
 
-    # Resolve across every store: a repo may exist only as an index, only as
-    # notes (sets whose repo_key predates the current formula), or only as
-    # memory held only as a place of the whole memory. Matching one store
-    # alone would make the others unerasable — precisely the leftovers this
-    # tool exists to remove.
-    idx = pick(indexes, want)
-    mem = pick(memories, want)
-    listing = await load_everything(ctx) if not (idx or mem) else None
-    held = _repo_places(listing) if listing else []
-    orphan = pick(held, want) if held else None
-    chosen = idx or mem or orphan
+    # Resolve from lightweight names/counts first (zero graph or note-body reads).
+    # Only fall back to whole-memory places if not listed (e.g. orphan whose index
+    # was already deleted).
+    chosen = pick(rows, want)
+    orphan = None
     if chosen is None:
-        if not (idx or mem) and listing is None:
-            # The whole-memory read failed: "no such repo" would be a guess.
+        listing = await load_everything(ctx)
+        held = _repo_places(listing) if listing else []
+        orphan = pick(held, want) if held else None
+        chosen = orphan
+        if chosen is None:
+            if listing is None:
+                return ActionResult.error(
+                    f"Could not read your whole memory right now, so '{want}' could not "
+                    f"be looked up — nothing was erased. Try again in a moment.",
+                    retryable=True)
+            pool = rows + held
             return ActionResult.error(
-                f"Could not read your whole memory right now, so '{want}' could not "
-                f"be looked up — nothing was erased. Try again in a moment.",
-                retryable=True)
-        pool = indexes + memories + held
-        return ActionResult.error(
-            f"No repo matches '{want}'. Known: {known_repos(pool)}"
-            if pool else "No repo memory stored yet — nothing to erase.")
+                f"No repo matches '{want}'. Known: {known_repos(pool)}"
+                if pool else "No repo memory stored yet — nothing to erase.")
 
-    repo_key = str(chosen.get("_repo_key") or "")
+    repo_key = str(chosen.get("_repo_key") or chosen.get("repo_key") or "")
     if not repo_key:
         return ActionResult.error("Resolved a repo without a storage key — nothing erased.")
 
-    # Every section is keyed by repo_key, so resolving from any side is
-    # enough to erase all of them.
     label = (orphan or {}).get("_title") or repo_name(
-        (idx or {}).get("repo_root") or (mem or {}).get("repo_root") or "",
+        chosen.get("repo_root") or "",
         repo_key)
 
     try:
@@ -132,13 +128,10 @@ async def fn_delete_repo(ctx, params: DeleteRepoParams) -> ActionResult:
     what = (removed or " and ".join(bits)) or "nothing (already empty)"
 
     if not result["verified"]:
-        # Never report a clean wipe the re-read does not support.
-        # ActionResult.error() carries no data payload, so what survived is
-        # NAMED in the message itself.
         left = describe(result.get("left") or {}) or "records of that repo"
         return ActionResult.error(
-            f"Asked the vault to erase everything of {label} ({repo_key}), but a "
-            f"fresh read of your whole memory still shows: {left}"
+            f"Asked the vault to erase everything of {label} ({repo_key}), but the "
+            f"vault still shows: {left}"
             f"{'' if result['deleted'] else ' (the vault reported nothing deleted)'}. "
             f"The wipe is NOT confirmed — retry, and if it persists the storage "
             f"layer needs a look.",
@@ -147,6 +140,6 @@ async def fn_delete_repo(ctx, params: DeleteRepoParams) -> ActionResult:
     return ActionResult.success(
         data=result,
         summary=(f"Erased everything Webbee held for {label} ({repo_key[:12]}): {what}. "
-                 f"A fresh read of your whole memory confirms nothing of it is left. "
+                 f"The vault confirmed nothing of it is left. "
                  f"This is unrecoverable; the code index rebuilds only if you open "
                  f"this repo in the Webbee terminal agent again."))

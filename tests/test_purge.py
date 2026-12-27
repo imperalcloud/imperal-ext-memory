@@ -37,9 +37,9 @@ async def test_delete_repo_removes_index_and_notes(gateway, make_ctx,
 
 
 @pytest.mark.asyncio
-async def test_delete_repo_verifies_with_a_fresh_listing(gateway, make_ctx,
-                                                         seed_index, seed_memory):
-    """``verified`` must come from a read of the WHOLE memory taken AFTER the delete."""
+async def test_delete_repo_sends_direct_command_without_heavy_scans(gateway, make_ctx,
+                                                                    seed_index, seed_memory):
+    """Deleting a known repo sends ONE direct delete_repo command — zero code_graph, note-body, or everything() scans."""
     seed_index("imp_u_TEST", "abc123")
     seed_memory("imp_u_TEST", "abc123", ["a fact"])
 
@@ -47,8 +47,10 @@ async def test_delete_repo_verifies_with_a_fresh_listing(gateway, make_ctx,
 
     methods = [m for _, m, _ in gateway.calls]
     assert "delete_repo" in methods
-    assert "everything" in methods[methods.index("delete_repo") + 1:], (
-        "no re-read after the delete — the result would only be the delete's own claim")
+    assert "everything" not in methods
+    assert "repo" not in methods
+    assert "index" not in methods
+    assert "code_graph" not in methods
 
 
 @pytest.mark.asyncio
@@ -124,51 +126,80 @@ async def test_delete_repo_rejects_unknown_repo_and_names_the_known(
 @pytest.mark.asyncio
 async def test_delete_repo_reports_a_survivor_instead_of_claiming_success(
         gateway, make_ctx, seed_index, seed_memory, monkeypatch):
-    """If the repo SURVIVES the delete, the answer must say so.
-
-    The whole promise is 'nothing is left', so the failure mode that matters
-    is a wipe that silently leaves something behind. Simulate a vault that
-    claims the delete but keeps the file, and assert the tool reports it
-    rather than reporting success.
-    """
+    """If the vault reports leftover records (left / ok=False or 409), the answer must report an error."""
     seed_index("imp_u_TEST", "abc123")
     seed_memory("imp_u_TEST", "abc123", ["a fact"])
 
     from tests.conftest import FakeMemoryClient
 
-    async def _claims_but_keeps(self, repo_key):
-        return {"repo_key": repo_key, "deleted": True}
+    async def _reports_survivor(self, repo_key):
+        return {"repo_key": repo_key, "deleted": True, "ok": False, "left": {"repos.notes": 1}}
 
-    monkeypatch.setattr(FakeMemoryClient, "delete_repo", _claims_but_keeps)
+    monkeypatch.setattr(FakeMemoryClient, "delete_repo", _reports_survivor)
 
     res = await h.fn_delete_repo(make_ctx("imp_u_TEST"),
                                  h.DeleteRepoParams(repo="abc123"))
     assert res.status == "error"
-    # ActionResult.error() carries no data payload, so the survivor must be
-    # named in the message — otherwise the failure is unactionable.
     assert "NOT confirmed" in res.error
     assert "abc123" in res.error
-    # and the survivor really is still there
     assert "abc123" in gateway.files["imp_u_TEST"]
 
 
 @pytest.mark.asyncio
-async def test_delete_repo_listing_outage_is_not_read_as_gone(
+async def test_delete_repo_outage_is_not_read_as_gone(
         gateway, make_ctx, seed_index, monkeypatch):
-    """The verification re-read must not fail soft into 'nothing listed'."""
+    """A gateway/vault outage during direct delete must fail loudly, never claim success."""
     seed_index("imp_u_TEST", "abc123")
     ctx = make_ctx("imp_u_TEST")
 
     from tests.conftest import FakeMemoryClient
-    real_everything = FakeMemoryClient.everything
 
-    async def _down_after_the_delete(self):
-        if any(m == "delete_repo" for _, m, _ in gateway.calls):
-            raise ConnectionError("gateway down")
-        return await real_everything(self)
+    async def _down_on_delete(self, repo_key):
+        raise ConnectionError("gateway down")
 
-    monkeypatch.setattr(FakeMemoryClient, "everything", _down_after_the_delete)
+    monkeypatch.setattr(FakeMemoryClient, "delete_repo", _down_on_delete)
 
     res = await h.fn_delete_repo(ctx, h.DeleteRepoParams(repo="abc123"))
     assert res.status == "error"
     assert res.error.startswith("Failed to erase repo memory")
+
+
+@pytest.mark.asyncio
+async def test_list_repos_and_notes_avoid_n_plus_one_fetches(gateway, make_ctx,
+                                                             seed_index, seed_memory):
+    """Listing repos pulls names & counts ONLY (zero code_graph and zero per-repo note fetches)."""
+    gateway.code_repos = {
+        "imp_u_TEST": [
+            {"repo_key": "r1", "root_path": "/dev/alpha", "files": 10, "defs": 20, "links": 5, "synced_at": 200},
+            {"repo_key": "r2", "root_path": "/dev/beta", "files": 30, "defs": 40, "links": 9, "synced_at": 100},
+        ]
+    }
+    gateway.code_graphs = {
+        "imp_u_TEST": {
+            "r1": {"files": [{"path": "a.py", "lang": "python"}], "defs": []},
+            "r2": {"files": [{"path": "b.py", "lang": "python"}], "defs": []},
+        }
+    }
+    seed_memory("imp_u_TEST", "r1", ["alpha note"])
+    seed_memory("imp_u_TEST", "r2", ["beta note"])
+    ctx = make_ctx("imp_u_TEST")
+
+    res = await h.fn_list_repos(ctx, h.EmptyParams())
+    assert res.status == "success", res.error
+    methods = [m for _, m, _ in gateway.calls]
+    assert "code_graph" not in methods
+    assert "repo" not in methods
+
+    # Reading notes for ONE repo loads note bodies ONLY for that repo.
+    gateway.calls.clear()
+    notes_res = await h.fn_list_notes(ctx, h.RepoParams(repo="alpha"))
+    assert notes_res.status == "success", notes_res.error
+    note_calls = [(m, k) for _, m, k in gateway.calls if m in ("repo", "code_graph")]
+    assert note_calls == [("repo", "r1")]
+
+    # Opening index for ONE repo loads code_graph ONLY for that repo.
+    gateway.calls.clear()
+    idx_res = await h.fn_get_index(ctx, h.RepoParams(repo="beta"))
+    assert idx_res.status == "success", idx_res.error
+    graph_calls = [(m, k) for _, m, k in gateway.calls if m == "code_graph"]
+    assert graph_calls == [("code_graph", "r2")]

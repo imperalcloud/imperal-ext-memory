@@ -40,16 +40,25 @@ from panels_common import _back, _err, _nav
 from panels_modals import _modal
 
 _SECTION = "everything"
+_PLACES_PER_PAGE = 20
+_CONVS_PER_PLACE_CAP = 15
 
 
-def _ask(what: str, key: str, tok: str, proj: str = ""):
+def _page_num(value) -> int:
+    try:
+        return max(1, int(str(value or "1").strip()))
+    except (TypeError, ValueError):
+        return 1
+
+
+def _ask(what: str, key: str, tok: str, proj: str = "", page: str = ""):
     """Open the confirmation for one thing (never the delete itself)."""
-    return _nav(section=_SECTION, fwhat=what, fkey=key, fproj=proj, token=tok)
+    return _nav(section=_SECTION, fwhat=what, fkey=key, fproj=proj, token=tok, page=page)
 
 
-def _forget_button(text: str, what: str, key: str, tok: str, size: str = "sm") -> ui.UINode:
+def _forget_button(text: str, what: str, key: str, tok: str, size: str = "sm", page: str = "") -> ui.UINode:
     return ui.Button(label=text, variant="danger", size=size, icon="Trash2",
-                     on_click=_ask(what, key, tok))
+                     on_click=_ask(what, key, tok, page=page))
 
 
 def counts_rows(counts) -> list[dict]:
@@ -58,11 +67,10 @@ def counts_rows(counts) -> list[dict]:
     return [{"key": label(k), "value": f"{v:,}"} for k, v in rows]
 
 
-def _conversations(p: dict) -> list[ui.UINode]:
+def _conversations(p: dict, page: str = "") -> list[ui.UINode]:
     out: list[ui.UINode] = []
-    for c in p.get("conversations") or []:
-        if not isinstance(c, dict) or not c.get("id"):
-            continue
+    convs = [c for c in (p.get("conversations") or []) if isinstance(c, dict) and c.get("id")]
+    for c in convs[:_CONVS_PER_PLACE_CAP]:
         bits = [str(c.get("kind") or "chat"), f"{int(c.get('messages') or 0)} message(s)"]
         if c.get("updated_at"):
             bits.append(f"updated {age(c.get('updated_at'))}")
@@ -70,12 +78,14 @@ def _conversations(p: dict) -> list[ui.UINode]:
             bits.append("no index row")
         out.append(ui.Stack(direction="h", gap=1, children=[
             ui.Text(content=f"{c.get('title') or c.get('id')} — {' · '.join(bits)}"),
-            _forget_button("Delete", "conversation", str(c["id"]), conversation_token(c)),
+            _forget_button("Delete", "conversation", str(c["id"]), conversation_token(c), page=page),
         ]))
+    if len(convs) > _CONVS_PER_PLACE_CAP:
+        out.append(ui.Text(content=f"+{len(convs) - _CONVS_PER_PLACE_CAP} more conversation(s)"))
     return out
 
 
-def _skeleton(p: dict) -> list[ui.UINode]:
+def _skeleton(p: dict, page: str = "") -> list[ui.UINode]:
     out: list[ui.UINode] = []
     for s in p.get("skeleton") or []:
         if not isinstance(s, dict) or not s.get("app_id"):
@@ -83,12 +93,12 @@ def _skeleton(p: dict) -> list[ui.UINode]:
         n = len(s.get("sections") or [])
         out.append(ui.Stack(direction="h", gap=1, children=[
             ui.Text(content=f"{s['app_id']} — {n} section(s)"),
-            _forget_button("Delete", "skeleton", str(s["app_id"]), skeleton_token(s)),
+            _forget_button("Delete", "skeleton", str(s["app_id"]), skeleton_token(s), page=page),
         ]))
     return out
 
 
-def place_card(p: dict) -> ui.UINode:
+def place_card(p: dict, page: str = "") -> ui.UINode:
     """One place in full: what it is, every count, its conversations, its forget."""
     account = p.get("place") == "account"
     body: list[ui.UINode] = []
@@ -104,20 +114,21 @@ def place_card(p: dict) -> ui.UINode:
         body.append(ui.KeyValue(items=meta))
     rows = counts_rows(p.get("counts") or {})
     body.append(ui.KeyValue(items=rows) if rows else ui.Text(content="No records."))
-    convs = _conversations(p)
+    convs = _conversations(p, page=page)
     if convs:
-        body.append(ui.Section(title=f"Conversations ({len(convs)})", children=convs))
+        total_convs = sum(1 for c in (p.get("conversations") or []) if isinstance(c, dict) and c.get("id"))
+        body.append(ui.Section(title=f"Conversations ({total_convs})", children=convs))
     if account and flat_counts(p.get("counts") or {}).get("law.law"):
         # Rules are listed (and deleted one by one) in their own section.
         body.append(ui.Button(label="See and delete rules one by one", variant="secondary",
                               size="sm", icon="UserCheck",
                               on_click=_nav(section="user_memory", lifecycle="all")))
-    apps = _skeleton(p)
+    apps = _skeleton(p, page=page)
     if apps:
         body.append(ui.Section(title=f"Extension data ({len(apps)})", children=apps))
     body.append(_forget_button(
         "Forget all account memory" if account else "Forget everything about this repo",
-        "place", str(p.get("place")), place_token(p), size="md"))
+        "place", str(p.get("place")), place_token(p), size="md", page=page))
     total = int(p.get("total") or 0)
     return ui.Card(title=f"{place_title(p)} — {total:,} record(s)",
                    content=ui.Stack(direction="v", gap=1, children=body))
@@ -165,7 +176,7 @@ def _subject(listing: dict, what: str, key: str) -> tuple[str, str, dict] | None
     return None
 
 
-def forget_modal(listing: dict, what: str, key: str, proj: str, tok: str) -> ui.UINode | None:
+def forget_modal(listing: dict, what: str, key: str, proj: str, tok: str, page: str = "") -> ui.UINode | None:
     """The confirmation for one forget — only while ``tok`` still matches it."""
     subject = _subject(listing, what, key)
     if subject is None or not tok or subject[1] != tok:
@@ -181,12 +192,11 @@ def forget_modal(listing: dict, what: str, key: str, proj: str, tok: str) -> ui.
         confirm_label="Forget permanently",
         cancel_label="← Keep it",
         on_confirm=ui.Call("forget_memory", what=what, key=key, project_id=proj),
-        on_close=_nav(section=_SECTION),
+        on_close=_nav(section=_SECTION, page=page),
         content=ui.Stack(direction="v", gap=2, children=[
-            _back("Back to everything", _nav(section=_SECTION)),
+            _back("Back to everything", _nav(section=_SECTION, page=page)),
             ui.Text(content=(f"This deletes {name} from every section of your memory "
-                             f"in the vault.{extra} Afterwards your whole memory is read "
-                             f"again to confirm nothing of it is left.")),
+                             f"in the vault.{extra}")),
             ui.KeyValue(items=rows) if rows else ui.Text(content="No records counted."),
             ui.Alert(type="warning", message="This cannot be undone."),
         ]),
@@ -194,7 +204,7 @@ def forget_modal(listing: dict, what: str, key: str, proj: str, tok: str) -> ui.
 
 
 def everything_body(listing: dict | None, kwargs: dict) -> ui.UINode:
-    """The whole section: header, stats, account, repos, forget-all, modal."""
+    """The whole section: header, stats, paginated places, forget-all, modal."""
     if listing is None:
         return ui.Stack(direction="v", gap=2, children=[
             _back("Back to all repos", _nav()),
@@ -203,11 +213,17 @@ def everything_body(listing: dict | None, kwargs: dict) -> ui.UINode:
     rows = places(listing)
     total = int(listing.get("total") or sum(int(p.get("total") or 0) for p in rows))
     orphans = sum(1 for p in rows if is_orphan(p))
+    total_pages = max(1, (len(rows) + _PLACES_PER_PAGE - 1) // _PLACES_PER_PAGE)
+    cur_page = min(_page_num(kwargs.get("page")), total_pages)
+    page_str = str(cur_page) if cur_page > 1 else ""
+    start = (cur_page - 1) * _PLACES_PER_PAGE
+    page_rows = rows[start:start + _PLACES_PER_PAGE]
+
     children: list[ui.UINode] = [
         _back("Back to all repos", _nav()),
         ui.Header(text="Everything Webbee holds",
                   subtitle=("Everything stored about you, shown as it is. Each delete goes "
-                            "through one forget door and is checked by reading it all again.")),
+                            "through the vault's one forget door.")),
         ui.Stats(children=[
             ui.Stat(label="Places", value=str(len(rows))),
             ui.Stat(label="Total records", value=f"{total:,}"),
@@ -216,18 +232,30 @@ def everything_body(listing: dict | None, kwargs: dict) -> ui.UINode:
     ]
     if not rows:
         children.append(ui.Empty(message="Webbee holds nothing about you.", icon="BrainCircuit"))
-    children.extend(place_card(p) for p in rows)
+    children.extend(place_card(p, page=page_str) for p in page_rows)
+    if total_pages > 1:
+        nav_btns: list[ui.UINode] = [
+            ui.Text(content=f"Showing {start + 1}–{start + len(page_rows)} of {len(rows)} places (page {cur_page}/{total_pages})")
+        ]
+        if cur_page > 1:
+            nav_btns.append(ui.Button(label="← Previous", variant="secondary", size="sm",
+                                      on_click=_nav(section=_SECTION, page=str(cur_page - 1))))
+        if cur_page < total_pages:
+            nav_btns.append(ui.Button(label="Next →", variant="secondary", size="sm",
+                                      on_click=_nav(section=_SECTION, page=str(cur_page + 1))))
+        children.append(ui.Stack(direction="h", gap=1, children=nav_btns))
     if rows:
         children.append(ui.Card(title="Forget everything", content=ui.Stack(direction="v", gap=1, children=[
             ui.Text(content=("Deletes everything above — every repo, the account, every "
                              "conversation — and stops any running Webbee session.")),
-            _forget_button("Forget everything", "all", "", all_token(listing), size="md"),
+            _forget_button("Forget everything", "all", "", all_token(listing), size="md", page=page_str),
         ])))
     what = str(kwargs.get("fwhat") or "").strip().lower()
     if what:
         modal = forget_modal(listing, what, str(kwargs.get("fkey") or "").strip(),
                              str(kwargs.get("fproj") or "").strip(),
-                             str(kwargs.get("token") or "").strip())
+                             str(kwargs.get("token") or "").strip(),
+                             page=page_str)
         if modal is not None:
             children.append(modal)
     return ui.Stack(direction="v", gap=2, children=children)

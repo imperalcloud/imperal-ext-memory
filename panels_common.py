@@ -13,7 +13,7 @@ from imperal_sdk import ui
 
 from app import (
     age,
-    load_repo_memory,
+    load_repo_summaries,
     repo_name,
 )
 from app import ts as app_ts   # aliased: bare `ts` reads as a variable at call sites
@@ -21,21 +21,8 @@ from app import ts as app_ts   # aliased: bare `ts` reads as a variable at call 
 log = logging.getLogger("memory-index")
 
 
-# Every piece of view state the memory panel reads out of kwargs. Listed once,
-# here, so a new state param cannot be added to the panel without also being
-# cleared by every navigation action.
-# ``token`` is the fingerprint of the note a modal is about (see
-# panels_modals.note_token): it is what stops a stale ``edit=2``/``forget=2``
-# from re-opening a modal over a note that has since been saved or deleted.
-# "edit" is deliberately ABSENT: editing a note is no longer a view state at
-# all. It is an inline collapsible editor the browser opens by itself, so it
-# needs no param, no request and no re-render. Only the two destructive
-# confirmations still travel as state.
-# ``fwhat``/``fkey``/``fproj`` name the thing a forget confirmation in the
-# "Everything Webbee holds" section is about (forget_memory's what/key/
-# project_id); ``token`` binds that confirmation to it the same way.
 _VIEW_STATE = ("repo", "section", "forget", "confirm", "node_id", "token", "cat", "delete_fact", "lifecycle",
-               "fwhat", "fkey", "fproj")
+               "fwhat", "fkey", "fproj", "page")
 
 
 def _nav(_omit: tuple = (), **state):
@@ -89,44 +76,6 @@ def _empty(title: str, message: str) -> ui.Stack:
 
 
 async def _inventory(ctx) -> list[dict]:
-    """Merge index maps + note sets into one per-repo inventory."""
-    indexes, memories = await load_repo_memory(ctx)
-    by_key: dict[str, dict] = {}
-
-    for d in indexes:
-        key = d.get("_repo_key", "")
-        by_key[key] = {
-            "repo_key": key,
-            "repo_root": d.get("repo_root") or "",
-            "file_count": d.get("file_count") or 0,
-            "languages": d.get("languages") or {},
-            "symbol_kinds": d.get("symbol_kinds") or {},
-            "embedded_chunks": d.get("embedded_chunks") or 0,
-            "vectors_ready": bool(d.get("vectors_ready")),
-            "git_ref": (d.get("git_ref") or "")[:12],
-            "branch": d.get("branch") or "",
-            "indexed": age(d.get("updated_at")),
-            "updated_at": d.get("updated_at") or 0,
-            "note_count": 0,
-            "has_index": True,
-            "has_notes": False,
-        }
-
-    for m in memories:
-        key = m.get("_repo_key", "")
-        entries = [e for e in (m.get("entries") or []) if isinstance(e, dict)]
-        row = by_key.setdefault(key, {
-            "repo_key": key, "repo_root": "", "file_count": 0, "languages": {},
-            "symbol_kinds": {}, "embedded_chunks": 0, "vectors_ready": False,
-            "git_ref": "", "branch": "", "indexed": "unknown", "updated_at": 0,
-            "note_count": 0, "has_index": False, "has_notes": False,
-        })
-        row["note_count"] = len(entries)
-        row["has_notes"] = bool(entries)
-
-    rows = list(by_key.values())
-    # ts() normalises mixed kernel timestamp shapes (ISO str / epoch int /
-    # None) -- comparing them raw took the whole panel down once.
-    rows.sort(key=lambda r: (app_ts(r.get("updated_at")), r.get("note_count") or 0),
-              reverse=True)
+    """Lightweight per-repo inventory (names and counts only, no N+1 graph/note fetches)."""
+    rows, _ = await load_repo_summaries(ctx)
     return rows

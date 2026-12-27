@@ -37,13 +37,17 @@ def _everything_button(listing) -> ui.UINode:
         variant="primary", icon="Database", on_click=_nav(section="everything"))
 
 
-async def overview_body(ctx):
+_OVERVIEW_REPOS_PER_PAGE = 30
+_OVERVIEW_LEFTOVERS_CAP = 20
+
+
+async def overview_body(ctx, page: int = 1):
     """Every repo Webbee holds memory for, as openable cards — plus the way into
     the whole memory and the memory left over from deleted repos."""
     rows = await _inventory(ctx)
     listing = await load_everything(ctx)   # fail-soft: None hides nothing stored
-    leftovers = leftover_cards(listing)
-    if not rows and not leftovers:
+    all_leftovers = leftover_cards(listing)
+    if not rows and not all_leftovers:
         return ui.Stack(direction="v", gap=2, children=[
             _empty("No repo memory yet",
                    "Open a repository in the Webbee terminal agent — its code index "
@@ -54,6 +58,11 @@ async def overview_body(ctx):
     indexed = sum(1 for r in rows if r.get("has_index"))
     noted = sum(1 for r in rows if r.get("has_notes"))
     notes = sum(int(r.get("note_count") or 0) for r in rows)
+
+    total_pages = max(1, (len(rows) + _OVERVIEW_REPOS_PER_PAGE - 1) // _OVERVIEW_REPOS_PER_PAGE)
+    cur_page = max(1, min(page, total_pages))
+    start = (cur_page - 1) * _OVERVIEW_REPOS_PER_PAGE
+    page_rows = rows[start:start + _OVERVIEW_REPOS_PER_PAGE]
 
     children: list = [
         ui.Header(text="Repo memory", subtitle="Pick a repository to open it in full"),
@@ -66,7 +75,7 @@ async def overview_body(ctx):
         ]),
     ]
 
-    for row in rows:
+    for row in page_rows:
         key = str(row.get("repo_key") or "")
         root = str(row.get("repo_root") or "")
         name = root.rstrip("/").split("/")[-1] if root else (key[:12] or "unknown")
@@ -88,10 +97,27 @@ async def overview_body(ctx):
                           on_click=_nav(repo=key)),
             ])))
 
-    if leftovers:
+    if total_pages > 1:
+        nav_btns: list = [ui.Text(content=f"Page {cur_page} of {total_pages} ({len(rows)} repos)")]
+        if cur_page > 1:
+            nav_btns.append(ui.Button(label="← Previous", variant="secondary", size="sm",
+                                      on_click=_nav(page=str(cur_page - 1))))
+        if cur_page < total_pages:
+            nav_btns.append(ui.Button(label="Next →", variant="secondary", size="sm",
+                                      on_click=_nav(page=str(cur_page + 1))))
+        children.append(ui.Stack(direction="h", gap=1, children=nav_btns))
+
+    if all_leftovers:
+        shown_leftovers = list(all_leftovers[:_OVERVIEW_LEFTOVERS_CAP])
+        if len(all_leftovers) > _OVERVIEW_LEFTOVERS_CAP:
+            shown_leftovers.append(ui.Button(
+                label=f"View all {len(all_leftovers)} leftover repos in Everything Webbee holds",
+                variant="secondary", size="sm", icon="Database",
+                on_click=_nav(section="everything"),
+            ))
         children.append(ui.Section(
-            title=f"Memory left from deleted repos ({len(leftovers)})",
-            children=leftovers))
+            title=f"Memory left from deleted repos ({len(all_leftovers)})",
+            children=shown_leftovers))
 
     children.append(ui.Button(label="How is this stored?", variant="ghost",
                               size="sm", icon="Database",

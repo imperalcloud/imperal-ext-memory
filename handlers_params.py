@@ -13,9 +13,10 @@ from app import (
     NOTE_CHARS,
     age,
     known_repos,
-    load_memories,
+    load_repo_summaries,
     pick,
 )
+from memory_client import memory_api
 from storage_user_mem import citation_text
 
 
@@ -114,12 +115,21 @@ def _notes_payload(repo_key: str, entries: list) -> list[dict]:
 
 
 async def _resolve_notes(ctx, want: str):
-    """(memory_dict, error_message) for a repo selector."""
-    mems = await load_memories(ctx)
-    if not mems:
+    """(memory_dict, error_message) for a repo selector — loads note bodies ONLY for the chosen repo."""
+    rows, _ = await load_repo_summaries(ctx)
+    with_notes = [r for r in rows if r.get("has_notes")]
+    if not with_notes:
         return None, ("No durable notes stored yet. They build up automatically as the "
                       "Webbee terminal agent works in a repository.")
-    chosen = pick(mems, want)
+    chosen = pick(with_notes, want)
     if chosen is None:
-        return None, f"No stored notes match '{want}'. Known: {known_repos(mems)}"
-    return chosen, None
+        return None, f"No stored notes match '{want}'. Known: {known_repos(with_notes)}"
+    repo_key = str(chosen.get("_repo_key") or chosen.get("repo_key") or "")
+    doc = await memory_api(ctx).repo(repo_key) or {}
+    if not isinstance(doc, dict) or not isinstance(doc.get("entries"), list):
+        return None, f"Could not read notes for '{repo_key}'."
+    doc["_repo_key"] = repo_key
+    doc["_version"] = doc.get("version")
+    if chosen.get("repo_root") and not doc.get("repo_root"):
+        doc["repo_root"] = chosen["repo_root"]
+    return doc, None

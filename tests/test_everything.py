@@ -122,14 +122,14 @@ async def test_conversation_modal_binds_to_the_conversation(seeded, make_ctx):
 # ── forget_memory ─────────────────────────────────────────────────────
 
 @pytest.mark.asyncio
-async def test_forget_memory_place_success_is_reread(seeded, make_ctx):
+async def test_forget_memory_place_success_is_direct(seeded, make_ctx):
     res = await h.fn_forget_memory(make_ctx(UID), h.ForgetMemoryParams(what="place", key="repo:gone99"))
     assert res.status == "success", res.error
     assert "repo:gone99" not in seeded.places[UID]
     assert res.data.verified is True and res.data.left == {}
-    assert "Goals and plan items 777" in res.summary and "confirms nothing" in res.summary
+    assert "Goals and plan items 777" in res.summary and "confirmed nothing" in res.summary
     methods = [m for _, m, _ in seeded.calls]
-    assert "everything" in methods[methods.index("forget") + 1:]
+    assert methods == ["forget"]
 
 
 @pytest.mark.asyncio
@@ -159,9 +159,12 @@ async def test_forget_memory_never_guesses(seeded, make_ctx):
               h.ForgetMemoryParams(what="place", key="gone99"), h.ForgetMemoryParams(what="nuke", key="x"),
               h.ForgetMemoryParams(what="evidence", key="f1")):
         assert (await h.fn_forget_memory(ctx, p)).status == "error"
+    assert not any(m in ("forget", "everything") for _, m, _ in seeded.calls)
+    # A syntactically valid key sends ONE direct forget command without pre-scanning everything().
     missing = await h.fn_forget_memory(ctx, h.ForgetMemoryParams(what="place", key="repo:nope"))
-    assert missing.status == "error" and "repo:gone99" in missing.error
-    assert not any(m == "forget" for _, m, _ in seeded.calls)
+    assert missing.status == "success" and missing.data.forgotten == {}
+    assert "nothing was stored" in missing.summary
+    assert [m for _, m, _ in seeded.calls] == ["forget"]
 
 
 @pytest.mark.asyncio

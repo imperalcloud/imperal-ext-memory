@@ -13,7 +13,7 @@ from app import (
     ActionResult,
     _user_id,
     chat,
-    load_repo_memory,
+    load_repo_summaries,
     safe_err,
 )
 from handlers_params import EmptyParams
@@ -34,13 +34,14 @@ async def fn_explain_memory(ctx, params: EmptyParams) -> ActionResult:
     if not uid:
         return ActionResult.error("Could not identify the calling user.")
     try:
-        indexes, memories = await load_repo_memory(ctx)
+        rows, _ = await load_repo_summaries(ctx)
     except Exception as e:
         return ActionResult.error(f"Failed to inspect memory: {safe_err(e)}")
 
-    index_keys = {d.get("_repo_key") for d in indexes}
-    note_keys = {m.get("_repo_key") for m in memories}
-    total_notes = sum(len(m.get("entries") or []) for m in memories)
+    index_keys = {r["repo_key"] for r in rows if r.get("has_index") and r.get("repo_key")}
+    note_keys = {r["repo_key"] for r in rows if r.get("has_notes") and r.get("repo_key")}
+    total_notes = sum(int(r.get("note_count") or 0) for r in rows)
+    total_chunks = sum(int(r.get("embedded_chunks") or 0) for r in rows if r.get("has_index"))
     orphans = sorted(k for k in note_keys - index_keys if k)
 
     stores = [
@@ -54,7 +55,7 @@ async def fn_explain_memory(ctx, params: EmptyParams) -> ActionResult:
             "editable": False,
             "why_not_editable": ("It is derived from your actual files — the next pass "
                                  "would overwrite any edit, so editing could only mislead."),
-            "your_count": len(indexes),
+            "your_count": len(index_keys),
         },
         {
             "name": "Durable notes",
@@ -78,7 +79,7 @@ async def fn_explain_memory(ctx, params: EmptyParams) -> ActionResult:
             "updates": "Regenerated with the index; vectors_ready shows if search is live.",
             "editable": False,
             "why_not_editable": "Derived data — regenerated from your files.",
-            "your_count": sum(d.get("embedded_chunks") or 0 for d in indexes),
+            "your_count": total_chunks,
         },
         {
             "name": "Everything else",
@@ -90,7 +91,7 @@ async def fn_explain_memory(ctx, params: EmptyParams) -> ActionResult:
             "updates": "Continuously; kept until forgotten.",
             "editable": False,
             "why_not_editable": ("Shown in full by memory_overview; removed only through "
-                                 "forget_memory / delete_repo, verified by a fresh re-read."),
+                                 "forget_memory / delete_repo via the vault's one forget door."),
             "your_count": None,
         },
     ]
@@ -98,8 +99,8 @@ async def fn_explain_memory(ctx, params: EmptyParams) -> ActionResult:
     data = {
         "stores": stores,
         "repo_count": len(index_keys | note_keys),
-        "indexed_repo_count": len(indexes),
-        "note_repo_count": len(memories),
+        "indexed_repo_count": len(index_keys),
+        "note_repo_count": len(note_keys),
         "total_notes": total_notes,
         "max_notes_per_repo": MAX_ENTRIES,
         "note_char_limit": NOTE_CHARS,
@@ -112,8 +113,8 @@ async def fn_explain_memory(ctx, params: EmptyParams) -> ActionResult:
                        f"(usually an older checkout path): {', '.join(k[:12] for k in orphans[:5])}")
     return ActionResult.success(
         data=data,
-        summary=(f"Your repo memory: {len(indexes)} code index(es), "
-                 f"{total_notes} durable note(s) across {len(memories)} repo(s).\n"
+        summary=(f"Your repo memory: {len(index_keys)} code index(es), "
+                 f"{total_notes} durable note(s) across {len(note_keys)} repo(s).\n"
                  f"• Code index — rebuilt from your files each indexing pass (read-only)\n"
                  f"• Durable notes — distilled after coding turns, newest {MAX_ENTRIES} per "
                  f"repo, no expiry (editable)\n"

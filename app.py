@@ -54,7 +54,7 @@ MAX_ENTRIES = 40                        # core.repo_memory.MAX_ENTRIES
 NOTE_CHARS = 400                        # core.repo_memory._NOTE_CHARS
 
 ext = Extension(
-    "memory-index", version="1.4.0",
+    "memory-index", version="1.4.1",
     # Federal-rigor scope surface (I-SCOPES-DECLARED-NOT-WILDCARD): this app
     # reads the caller's own code index and edits the caller's own durable
     # notes — declare exactly that, never a wildcard, for a system app that
@@ -221,17 +221,218 @@ def _graph_map(repo: dict, graph: dict | None) -> dict:
     }
 
 
-async def _code_maps(ctx) -> list[dict]:
-    """Every repo the vault's code catalog holds, as maps (its graph fetched alongside). Fail-soft: []."""
+def _catalog_summary_map(repo: dict) -> dict:
+    """Lightweight repo summary from the code catalog alone — NO code_graph fetch."""
+    sources = [s for s in repo.get("sources") or [] if isinstance(s, dict)]
+    return {
+        "_repo_key": repo["repo_key"],
+        "_synced": True,
+        "repo_root": repo.get("root_path") or "",
+        "file_count": int(repo.get("files") or repo.get("file_count") or 0),
+        "def_count": int(repo.get("defs") or 0),
+        "link_count": int(repo.get("links") or 0),
+        "languages": dict(repo.get("languages") or {}) if isinstance(repo.get("languages"), dict) else {},
+        "symbol_kinds": {},
+        "top_symbols": [],
+        "git_ref": str(repo.get("git_ref") or "")[:40],
+        "branch": repo.get("git_branch") or "",
+        "updated_at": repo.get("synced_at") or 0,
+        "embedded_chunks": 0,
+        "vectors_ready": False,
+        "machine": repo.get("machine_label") or repo.get("machine") or "",
+        "sources": [f"{s.get('kind')}:{s.get('ref')}" if s.get("ref") else str(s.get("kind")) for s in sources],
+        "partial_reason": repo.get("partial_reason") or "",
+        "os": repo.get("os") or "",
+        "endpoints": [],
+        "schemas": [],
+        "endpoint_count": int(repo.get("endpoint_count") or 0),
+        "schema_count": 0,
+        "contract_evidence_complete": not repo.get("partial_reason"),
+        "content_digest": repo.get("content_digest") or "",
+    }
+
+
+async def _code_catalog(ctx) -> list[dict]:
+    """Raw catalog entries from GET /v1/memory/code/repos (names & counts only). Fail-soft: []."""
     try:
         api = memory_api(ctx)
-        repos = [r for r in ((await api.code_repos()) or {}).get("repos") or []
-                 if isinstance(r, dict) and r.get("repo_key")]
-        graphs = await asyncio.gather(*(api.code_graph(r["repo_key"], 400) for r in repos), return_exceptions=True)
+        return [r for r in ((await api.code_repos()) or {}).get("repos") or []
+                if isinstance(r, dict) and r.get("repo_key")]
     except Exception:
-        log.warning("code catalog read failed (fail-soft: the JSON maps only)", exc_info=True)
+        log.warning("code catalog read failed (fail-soft empty)", exc_info=True)
         return []
-    return [_graph_map(r, g if isinstance(g, dict) else None) for r, g in zip(repos, graphs)]
+
+
+async def _code_maps(ctx) -> list[dict]:
+    """Every repo the vault's code catalog holds, as lightweight maps (no N+1 code_graph)."""
+    return [_catalog_summary_map(r) for r in await _code_catalog(ctx)]
+
+
+async def load_repo_summaries(ctx) -> tuple[list[dict], dict[str, dict]]:
+    """Lightweight inventory: ONLY repo names, roots, and counts.
+
+    Fetches GET /v1/memory/repos and GET /v1/memory/code/repos in parallel —
+    ZERO code_graph calls and ZERO per-repo note-body fetches.
+    Returns ``(rows, catalog_by_key)``, sorted freshest first.
+    """
+    repos, catalog_list = await asyncio.gather(_repo_list(ctx), _code_catalog(ctx))
+    catalog_by_key = {str(c["repo_key"]): c for c in catalog_list}
+    by_key: dict[str, dict] = {}
+
+    for c in catalog_list:
+        key = str(c["repo_key"])
+        d = _catalog_summary_map(c)
+        by_key[key] = {
+            "repo_key": key,
+            "_repo_key": key,
+            "repo_root": d["repo_root"],
+            "file_count": d["file_count"],
+            "def_count": d["def_count"],
+            "link_count": d["link_count"],
+            "languages": d["languages"],
+            "symbol_kinds": d["symbol_kinds"],
+            "embedded_chunks": 0,
+            "vectors_ready": False,
+            "git_ref": d["git_ref"][:12],
+            "branch": d["branch"],
+            "indexed": age(d["updated_at"]),
+            "updated_at": d["updated_at"],
+            "note_count": 0,
+            "has_index": True,
+            "has_notes": False,
+            "_synced": True,
+        }
+
+    for r in repos:
+        key = str(r.get("repo_key") or "")
+        if not key:
+            continue
+        idx = r.get("index") if isinstance(r.get("index"), dict) else None
+        notes_n = int(r.get("notes") or 0)
+        row = by_key.get(key)
+        if row is None:
+            if idx is not None:
+                row = {
+                    "repo_key": key,
+                    "_repo_key": key,
+                    "repo_root": idx.get("repo_root") or "",
+                    "file_count": idx.get("file_count") or 0,
+                    "def_count": idx.get("def_count") or 0,
+                    "link_count": idx.get("link_count") or 0,
+                    "languages": idx.get("languages") or {},
+                    "symbol_kinds": idx.get("symbol_kinds") or {},
+                    "embedded_chunks": idx.get("embedded_chunks") or 0,
+                    "vectors_ready": bool(idx.get("vectors_ready")),
+                    "git_ref": (idx.get("git_ref") or "")[:12],
+                    "branch": idx.get("branch") or "",
+                    "indexed": age(idx.get("updated_at")),
+                    "updated_at": idx.get("updated_at") or 0,
+                    "note_count": notes_n,
+                    "has_index": True,
+                    "has_notes": notes_n > 0,
+                    "_synced": False,
+                }
+                by_key[key] = row
+            elif notes_n > 0:
+                row = {
+                    "repo_key": key,
+                    "_repo_key": key,
+                    "repo_root": "",
+                    "file_count": 0,
+                    "def_count": 0,
+                    "link_count": 0,
+                    "languages": {},
+                    "symbol_kinds": {},
+                    "embedded_chunks": 0,
+                    "vectors_ready": False,
+                    "git_ref": "",
+                    "branch": "",
+                    "indexed": "unknown",
+                    "updated_at": 0,
+                    "note_count": notes_n,
+                    "has_index": False,
+                    "has_notes": True,
+                    "_synced": False,
+                }
+                by_key[key] = row
+        else:
+            row["note_count"] = notes_n
+            row["has_notes"] = notes_n > 0
+            if idx is not None and not row["languages"] and isinstance(idx.get("languages"), dict):
+                row["languages"] = idx["languages"]
+
+    rows = list(by_key.values())
+    rows.sort(key=lambda r: (ts(r.get("updated_at")), r.get("note_count") or 0), reverse=True)
+    return rows, catalog_by_key
+
+
+async def load_one_repo(ctx, want: str) -> tuple[dict | None, dict | None]:
+    """Load full graph + notes for ONE selected repo only (no N+1 across other repos)."""
+    repos, catalog_list = await asyncio.gather(_repo_list(ctx), _code_catalog(ctx))
+    catalog_by_key = {str(c["repo_key"]): c for c in catalog_list}
+    repo_by_key = {str(r["repo_key"]): r for r in repos}
+
+    candidates: list[dict] = []
+    seen: set[str] = set()
+    for c in catalog_list:
+        k = str(c["repo_key"])
+        seen.add(k)
+        candidates.append({"_repo_key": k, "repo_root": c.get("root_path") or "", "updated_at": c.get("synced_at") or 0})
+    for r in repos:
+        k = str(r["repo_key"])
+        if k in seen:
+            continue
+        idx = r.get("index") if isinstance(r.get("index"), dict) else None
+        if idx is not None or int(r.get("notes") or 0) > 0:
+            candidates.append({
+                "_repo_key": k,
+                "repo_root": (idx or {}).get("repo_root") or "",
+                "updated_at": (idx or {}).get("updated_at") or 0,
+            })
+    candidates.sort(key=lambda d: ts(d.get("updated_at")), reverse=True)
+
+    chosen = pick(candidates, want)
+    if chosen is None:
+        return None, None
+
+    key = str(chosen["_repo_key"])
+    api = memory_api(ctx)
+    cat = catalog_by_key.get(key)
+    raw_repo = repo_by_key.get(key)
+
+    idx_map: dict | None = None
+    mem_doc: dict | None = None
+
+    async def _fetch_graph():
+        if cat is None:
+            return None
+        try:
+            g = await api.code_graph(key, 400)
+            return _graph_map(cat, g if isinstance(g, dict) else None)
+        except Exception:
+            log.warning("code_graph fetch failed for %s (falling back to summary)", key, exc_info=True)
+            return _catalog_summary_map(cat)
+
+    async def _fetch_notes():
+        if raw_repo is None or int(raw_repo.get("notes") or 0) <= 0:
+            return None
+        try:
+            d = await api.repo(key)
+            if isinstance(d, dict) and isinstance(d.get("entries"), list):
+                d["_repo_key"] = key
+                d["_version"] = d.get("version")
+                return d
+        except Exception:
+            log.warning("note read failed for %s (fail-soft None)", key, exc_info=True)
+        return None
+
+    fetched_graph, mem_doc = await asyncio.gather(_fetch_graph(), _fetch_notes())
+    if fetched_graph is not None:
+        idx_map = fetched_graph
+    elif raw_repo and isinstance(raw_repo.get("index"), dict):
+        idx_map = {**raw_repo["index"], "_repo_key": key}
+
+    return idx_map, mem_doc
 
 
 async def _all_indexes(ctx, repos: list[dict]) -> list[dict]:

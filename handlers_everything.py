@@ -89,20 +89,17 @@ def _check_params(what: str, key: str, project_id: str) -> str:
     return ""
 
 
-def _target(listing: dict, what: str, key: str) -> tuple[str, bool]:
-    """(plain name of the thing, whether a fresh read shows it exists). Kinds the
-    listing does not show one by one count as existing — the door decides."""
+def _plain_name(what: str, key: str) -> str:
+    """Plain label for the target of a direct forget command (no pre-scan needed)."""
     if what == "all":
-        return "everything Webbee holds about you", True
+        return "everything Webbee holds about you"
     if what == "place":
-        p = find_place(listing, key)
-        return (f"everything of {place_title(p)} ({key})" if p else key), p is not None
+        return "your account" if key == "account" else f"everything of {key}"
     if what == "conversation":
-        _, c = find_conversation(listing, key)
-        return (f"conversation '{(c or {}).get('title') or key}'", c is not None)
+        return f"conversation '{key}'"
     if what == "skeleton":
-        return f"the data of extension {key}", find_skeleton(listing, key) is not None
-    return f"{what} {key}", True
+        return f"the data of extension {key}"
+    return f"{what} {key}"
 
 
 @chat.function(
@@ -116,11 +113,10 @@ def _target(listing: dict, what: str, key: str) -> tuple[str, bool]:
                  "its session left, one rule, one conclusion, a reality matrix, one "
                  "extension's data, a context-graph subject, or everything — through the "
                  "vault's one forget door. A running Webbee session on it is stopped "
-                 "first. A fresh read of the whole memory afterwards confirms nothing is "
-                 "left. Use the exact keys memory_overview reports. Cannot be undone."),
+                 "first. Use the exact keys memory_overview reports. Cannot be undone."),
 )
 async def fn_forget_memory(ctx, params: ForgetMemoryParams) -> ActionResult:
-    """Forget one thing, then verify by re-reading the whole memory."""
+    """Send ONE direct forget command through the gateway's forget door."""
     if not _user_id(ctx):
         return ActionResult.error("Could not identify the calling user.")
     what = (params.what or "").strip().lower()
@@ -130,15 +126,7 @@ async def fn_forget_memory(ctx, params: ForgetMemoryParams) -> ActionResult:
     if problem:
         return ActionResult.error(problem)
 
-    try:
-        before = await memory_api(ctx).everything() or {}
-    except Exception as e:
-        return ActionResult.error(f"Failed to read your memory: {safe_err(e)}", retryable=True)
-    name, exists = _target(before, what, key)
-    if not exists:
-        known = ", ".join(p.get("place") for p in places(before)[:10]) or "none"
-        return ActionResult.error(f"Nothing named '{key}' is stored for {what}. Places: {known}")
-
+    name = _plain_name(what, key)
     try:
         result = await forget_and_verify(ctx, what, key, project_id)
     except Exception as e:
@@ -155,8 +143,9 @@ async def fn_forget_memory(ctx, params: ForgetMemoryParams) -> ActionResult:
     removed = describe(result["forgotten"]) or "nothing was stored"
     stopped = (f" Stopped {len(result['stopped_sessions'])} running Webbee session(s) first."
                if result["stopped_sessions"] else "")
+    rem = (f" ({result['total_after']:,} records remain in total)"
+           if isinstance(result.get("total_after"), int) else "")
     return ActionResult.success(
         ForgetRecord.model_validate(result),
-        summary=(f"Forgot {name}: {removed}.{stopped} A fresh read of your whole memory "
-                 f"confirms nothing of it is left ({result['total_after']:,} records remain "
-                 f"in total). This cannot be undone."))
+        summary=(f"Forgot {name}: {removed}.{stopped} The vault confirmed nothing of "
+                 f"it is left{rem}. This cannot be undone."))
