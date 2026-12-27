@@ -127,6 +127,14 @@ async def fn_delete_repo(ctx, params: DeleteRepoParams) -> ActionResult:
     removed = describe(result.get("forgotten") or {})
     what = (removed or " and ".join(bits)) or "nothing (already empty)"
 
+    active = result.get("active_sessions") or []
+    if active:
+        sids = ", ".join(active)
+        return ActionResult.error(
+            f"Refused to erase {label} ({repo_key}): active running session(s) exist "
+            f"({sids}). delete_repo never terminates running sessions — stop them first.",
+            retryable=False)
+
     if not result["verified"]:
         left = describe(result.get("left") or {}) or "records of that repo"
         return ActionResult.error(

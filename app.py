@@ -54,7 +54,7 @@ MAX_ENTRIES = 40                        # core.repo_memory.MAX_ENTRIES
 NOTE_CHARS = 400                        # core.repo_memory._NOTE_CHARS
 
 ext = Extension(
-    "memory-index", version="1.4.1",
+    "memory-index", version="1.4.2",
     # Federal-rigor scope surface (I-SCOPES-DECLARED-NOT-WILDCARD): this app
     # reads the caller's own code index and edits the caller's own durable
     # notes — declare exactly that, never a wildcard, for a system app that
@@ -300,6 +300,7 @@ async def load_repo_summaries(ctx) -> tuple[list[dict], dict[str, dict]]:
             "note_count": 0,
             "has_index": True,
             "has_notes": False,
+            "place_kind": str(c.get("place_kind") or "repo"),
             "_synced": True,
         }
 
@@ -309,13 +310,15 @@ async def load_repo_summaries(ctx) -> tuple[list[dict], dict[str, dict]]:
             continue
         idx = r.get("index") if isinstance(r.get("index"), dict) else None
         notes_n = int(r.get("notes") or 0)
+        raw_root = str(r.get("repo_root") or r.get("workspace_root") or r.get("root") or "").strip()
+        raw_kind = str(r.get("place_kind") or r.get("root_kind") or "").strip().lower()
         row = by_key.get(key)
         if row is None:
             if idx is not None:
                 row = {
                     "repo_key": key,
                     "_repo_key": key,
-                    "repo_root": idx.get("repo_root") or "",
+                    "repo_root": idx.get("repo_root") or raw_root,
                     "file_count": idx.get("file_count") or 0,
                     "def_count": idx.get("def_count") or 0,
                     "link_count": idx.get("link_count") or 0,
@@ -330,14 +333,19 @@ async def load_repo_summaries(ctx) -> tuple[list[dict], dict[str, dict]]:
                     "note_count": notes_n,
                     "has_index": True,
                     "has_notes": notes_n > 0,
+                    "place_kind": raw_kind if raw_kind in ("repo", "workspace_root") else "repo",
                     "_synced": False,
                 }
                 by_key[key] = row
-            elif notes_n > 0:
+            elif notes_n > 0 or raw_root or raw_kind == "workspace_root":
+                inferred_kind = (
+                    raw_kind if raw_kind in ("repo", "workspace_root")
+                    else ("workspace_root" if (r.get("workspace_root") or raw_root) else "repo")
+                )
                 row = {
                     "repo_key": key,
                     "_repo_key": key,
-                    "repo_root": "",
+                    "repo_root": raw_root,
                     "file_count": 0,
                     "def_count": 0,
                     "link_count": 0,
@@ -347,17 +355,22 @@ async def load_repo_summaries(ctx) -> tuple[list[dict], dict[str, dict]]:
                     "vectors_ready": False,
                     "git_ref": "",
                     "branch": "",
-                    "indexed": "unknown",
-                    "updated_at": 0,
+                    "indexed": "workspace root" if inferred_kind == "workspace_root" else "unknown",
+                    "updated_at": r.get("updated_at") or 0,
                     "note_count": notes_n,
                     "has_index": False,
-                    "has_notes": True,
+                    "has_notes": notes_n > 0,
+                    "place_kind": inferred_kind,
                     "_synced": False,
                 }
                 by_key[key] = row
         else:
             row["note_count"] = notes_n
             row["has_notes"] = notes_n > 0
+            if not row.get("repo_root") and raw_root:
+                row["repo_root"] = raw_root
+            if raw_kind in ("repo", "workspace_root"):
+                row["place_kind"] = raw_kind
             if idx is not None and not row["languages"] and isinstance(idx.get("languages"), dict):
                 row["languages"] = idx["languages"]
 
@@ -383,11 +396,12 @@ async def load_one_repo(ctx, want: str) -> tuple[dict | None, dict | None]:
         if k in seen:
             continue
         idx = r.get("index") if isinstance(r.get("index"), dict) else None
-        if idx is not None or int(r.get("notes") or 0) > 0:
+        raw_root = str(r.get("repo_root") or r.get("workspace_root") or r.get("root") or "").strip()
+        if idx is not None or int(r.get("notes") or 0) > 0 or raw_root:
             candidates.append({
                 "_repo_key": k,
-                "repo_root": (idx or {}).get("repo_root") or "",
-                "updated_at": (idx or {}).get("updated_at") or 0,
+                "repo_root": (idx or {}).get("repo_root") or raw_root,
+                "updated_at": (idx or {}).get("updated_at") or r.get("updated_at") or 0,
             })
     candidates.sort(key=lambda d: ts(d.get("updated_at")), reverse=True)
 

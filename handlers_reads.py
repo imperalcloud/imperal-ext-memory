@@ -47,6 +47,7 @@ async def fn_list_repos(ctx, params: EmptyParams) -> ActionResult:
             rows.append({
                 "repo_key": s.get("repo_key", ""),
                 "repo_root": s.get("repo_root"),
+                "place_kind": s.get("place_kind") or "repo",
                 "file_count": s.get("file_count"),
                 "languages": s.get("languages"),
                 "symbol_kinds": s.get("symbol_kinds"),
@@ -62,10 +63,12 @@ async def fn_list_repos(ctx, params: EmptyParams) -> ActionResult:
         else:
             rows.append({
                 "repo_key": s.get("repo_key", ""),
+                "repo_root": s.get("repo_root") or "",
+                "place_kind": s.get("place_kind") or ("workspace_root" if s.get("repo_root") else "repo"),
                 "note_count": s.get("note_count") or 0,
                 "indexed": "no index",
                 "has_index": False,
-                "has_notes": True,
+                "has_notes": bool(s.get("has_notes")),
             })
 
     if not rows:
@@ -81,7 +84,9 @@ async def fn_list_repos(ctx, params: EmptyParams) -> ActionResult:
             lines.append(f"• {name} — {r.get('file_count') or 0} files, "
                          f"{r.get('note_count') or 0} notes, indexed {r['indexed']}")
         else:
-            lines.append(f"• {r['repo_key'][:12]} — {r['note_count']} notes, no code index")
+            kind_tag = f" ({r['place_kind']})" if r.get("place_kind") == "workspace_root" else ""
+            label = name if r.get("repo_root") else r["repo_key"][:12]
+            lines.append(f"• {label}{kind_tag} — {r['note_count']} notes, no code index")
     more = f"\n(+{len(rows) - 12} more)" if len(rows) > 12 else ""
     return ActionResult.success(
         data=rows,

@@ -17,6 +17,14 @@ from __future__ import annotations
 import ast
 import hashlib
 import json
+import time
+
+from timestamps import ts
+
+# Sessions updated within this window keep a workspace_root/repo place from being
+# classified as an orphan ("code index deleted") even when it has no code index.
+RECENT_SESSION_WINDOW_S = 7 * 86400
+_ACTIVE_SESSION_STATUSES = frozenset({"running", "parked", "active", "waiting_approval"})
 
 # Plain-language names for the vault's ``<section>.<table>`` count keys. A key
 # missing from this map is still shown — under its raw name.
@@ -98,9 +106,82 @@ def repo_key_of(p: dict) -> str:
     return str(p.get("repo_key") or str(p.get("place") or "").partition(":")[2])
 
 
+def place_root(p: dict) -> str:
+    """Canonical filesystem root of a place (`repo_root` / `workspace_root` / `root`)."""
+    for key in ("repo_root", "workspace_root", "root"):
+        val = str(p.get(key) or "").strip()
+        if val:
+            return val
+    return ""
+
+
+def has_active_or_recent_sessions(
+    p: dict,
+    *,
+    recent_window_s: float = RECENT_SESSION_WINDOW_S,
+    now: float | None = None,
+) -> bool:
+    """True when a place has any RUNNING/active session or a recently-updated session."""
+    if not isinstance(p, dict):
+        return False
+    if p.get("has_active_sessions") is True:
+        return True
+    if p.get("active_sessions") or p.get("running_sessions"):
+        return True
+    now_ts = float(now if now is not None else time.time())
+    cutoff = now_ts - float(recent_window_s)
+    for key in ("last_session_at", "last_active_at", "updated_at"):
+        t = ts(p.get(key))
+        if t > 0 and t >= cutoff:
+            return True
+    for c in p.get("conversations") or []:
+        if not isinstance(c, dict):
+            continue
+        status = str(c.get("status") or "").strip().lower()
+        if status in _ACTIVE_SESSION_STATUSES or c.get("running") is True or c.get("terminal_online") is True:
+            return True
+        t = ts(c.get("updated_at") or c.get("last_seen") or c.get("created_at"))
+        if t > 0 and t >= cutoff:
+            return True
+    return False
+
+
+def place_kind(p: dict) -> str:
+    """Canonical place type: `account` | `repo` | `workspace_root`.
+
+    A multi-repo workspace root (e.g. a parent Projects folder without its own .git
+    code index) still has a real filesystem root and active/recent sessions and MUST
+    be identified as `workspace_root`, never misclassified as a deleted-repo orphan.
+    """
+    if p.get("place") == "account":
+        return "account"
+    explicit = str(p.get("place_kind") or p.get("root_kind") or "").strip().lower()
+    if explicit in ("account", "repo", "workspace_root"):
+        return explicit
+    scope = str(p.get("workspace_scope") or "").strip().lower()
+    if scope in ("workspace_root", "multi_repo", "computer"):
+        return "workspace_root"
+    if p.get("indexed_repo") is True:
+        return "repo"
+    if str(p.get("workspace_root") or "").strip():
+        return "workspace_root"
+    if place_root(p) and has_active_or_recent_sessions(p):
+        return "workspace_root"
+    return "repo"
+
+
 def is_orphan(p: dict) -> bool:
-    """Memory of a repo whose code index / notes file is already gone."""
-    return str(p.get("place") or "").startswith("repo:") and p.get("indexed_repo") is False
+    """Memory of a repo whose code index / notes file is gone AND which is neither
+    an active/recent session place nor a multi-repo `workspace_root`."""
+    if not str(p.get("place") or "").startswith("repo:"):
+        return False
+    if p.get("indexed_repo") is not False:
+        return False
+    if place_kind(p) == "workspace_root":
+        return False
+    if has_active_or_recent_sessions(p):
+        return False
+    return True
 
 
 def place_title(p: dict) -> str:
@@ -109,7 +190,7 @@ def place_title(p: dict) -> str:
         return "Your account"
     if p.get("title"):
         return str(p["title"])
-    root = str(p.get("root") or "").rstrip("/")
+    root = place_root(p).rstrip("/")
     return root.rsplit("/", 1)[-1] if root else repo_key_of(p) or str(p.get("place"))
 
 
@@ -153,10 +234,7 @@ def all_token(listing) -> str:
     return token("all", (listing or {}).get("total"), len(places(listing)))
 
 
-def left_from_error(e: Exception) -> dict | None:
-    """The ``left`` map of a 409 "not everything was forgotten". The SDK turns the
-    gateway's detail into the error text, so it is parsed back; None when it
-    cannot be (the raw text is then reported instead)."""
+def _parse_error_dict(e: Exception) -> dict | None:
     text = str(e)
     for parse in (json.loads, ast.literal_eval):
         try:
@@ -164,12 +242,42 @@ def left_from_error(e: Exception) -> dict | None:
         except Exception:
             continue
         if isinstance(d, dict):
-            left = d.get("left", d)
-            return left if isinstance(left, dict) else None
+            return d
     return None
 
 
-__all__ = ["LABELS", "label", "flat_counts", "describe", "places", "find_place",
-           "repo_key_of", "is_orphan", "place_title", "find_conversation",
-           "find_skeleton", "token", "place_token", "conversation_token",
-           "skeleton_token", "all_token", "left_from_error"]
+def active_sessions_from_error(e: Exception) -> list[str]:
+    """Extract active/running session_ids from a 409 Conflict forget refusal."""
+    d = _parse_error_dict(e)
+    if not isinstance(d, dict):
+        return []
+    for k in ("active_sessions", "session_ids", "running_sessions"):
+        val = d.get(k)
+        if isinstance(val, list):
+            out = [str(s).strip() for s in val if str(s).strip()]
+            if out:
+                return out
+    return []
+
+
+def left_from_error(e: Exception) -> dict | None:
+    """The ``left`` map of a 409 "not everything was forgotten". The SDK turns the
+    gateway's detail into the error text, so it is parsed back; None when it
+    cannot be (the raw text is then reported instead)."""
+    d = _parse_error_dict(e)
+    if not isinstance(d, dict):
+        return None
+    if "left" in d:
+        left = d.get("left")
+        return left if isinstance(left, dict) else None
+    if any(k in d for k in ("active_sessions", "session_ids", "running_sessions")):
+        return None
+    return d
+
+
+__all__ = ["LABELS", "RECENT_SESSION_WINDOW_S", "label", "flat_counts", "describe",
+           "places", "find_place", "repo_key_of", "place_root",
+           "has_active_or_recent_sessions", "place_kind", "is_orphan", "place_title",
+           "find_conversation", "find_skeleton", "token", "place_token",
+           "conversation_token", "skeleton_token", "all_token",
+           "active_sessions_from_error", "left_from_error"]

@@ -87,6 +87,11 @@ class ForgetMemoryParams(BaseModel):
     project_id: str = Field(
         default="",
         description="Only for what='evidence': the project the conclusion belongs to.")
+    force: bool = Field(
+        default=False,
+        description=("Explicit confirmation to terminate RUNNING Temporal sessions in "
+                     "this place/conversation before forgetting. Default False: refuses "
+                     "with 409 Conflict and returns active session_ids."))
 
 
 def _entry_written(e: dict) -> str:

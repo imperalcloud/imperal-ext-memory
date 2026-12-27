@@ -36,6 +36,7 @@ class RepoRecord(sdl.Entity):
     indexed: Optional[str] = None
     has_index: Optional[bool] = None
     has_notes: Optional[bool] = None
+    place_kind: Optional[str] = None
 
     @model_validator(mode="before")
     @classmethod

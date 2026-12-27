@@ -29,8 +29,11 @@ from memory_places import (
     find_place,
     find_skeleton,
     flat_counts,
+    has_active_or_recent_sessions,
     is_orphan,
     label,
+    place_kind,
+    place_root,
     place_title,
     place_token,
     places,
@@ -101,13 +104,23 @@ def _skeleton(p: dict, page: str = "") -> list[ui.UINode]:
 def place_card(p: dict, page: str = "") -> ui.UINode:
     """One place in full: what it is, every count, its conversations, its forget."""
     account = p.get("place") == "account"
+    kind = place_kind(p)
+    root = place_root(p)
     body: list[ui.UINode] = []
     if is_orphan(p):
         body.append(ui.Badge(label="code index deleted — memory left over", color="yellow"))
-    meta = [{"key": k.capitalize(), "value": str(p[k])}
-            for k in ("root", "remote", "machine", "branch") if p.get(k)]
+    elif kind == "workspace_root":
+        body.append(ui.Badge(label="workspace_root (multi-repo workspace)", color="blue"))
+    elif not account and p.get("indexed_repo") is False and has_active_or_recent_sessions(p):
+        body.append(ui.Badge(label="active / recent session", color="green"))
+    meta: list[dict] = []
     if not account:
-        meta.insert(0, {"key": "Place", "value": str(p.get("place"))})
+        meta.append({"key": "Place", "value": str(p.get("place"))})
+        meta.append({"key": "Type", "value": kind})
+    if root:
+        meta.append({"key": "Root", "value": root})
+    meta.extend({"key": k.capitalize(), "value": str(p[k])}
+                for k in ("remote", "machine", "branch") if p.get(k))
     if p.get("synced_at"):
         meta.append({"key": "Synced", "value": age(p.get("synced_at"))})
     if meta:

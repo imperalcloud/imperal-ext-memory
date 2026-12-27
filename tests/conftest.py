@@ -42,6 +42,8 @@ class FakeGateway:
         self.places: dict[str, dict[str, dict]] = {}
         # places a forget claims to remove but leaves behind (→ 409)
         self.stubborn: set[str] = set()
+        # places/conversations with RUNNING Temporal sessions (→ 409 unless force=True; delete_repo always refuses)
+        self.running_sessions: dict[str, list[str]] = {}
 
     def file(self, uid: str, repo_key: str) -> dict:
         return self.files.setdefault(uid, {}).setdefault(
@@ -63,8 +65,14 @@ class FakeMemoryClient:
 
     async def repos(self) -> dict:
         self._log("repos")
-        return {"repos": [{"repo_key": k, "index": f["index"], "notes": len(f["entries"])}
-                          for k, f in self._mine().items()]}
+        out = []
+        for k, f in self._mine().items():
+            row = {"repo_key": k, "index": f["index"], "notes": len(f["entries"])}
+            for extra_k in ("repo_root", "workspace_root", "place_kind", "updated_at"):
+                if extra_k in f:
+                    row[extra_k] = f[extra_k]
+            out.append(row)
+        return {"repos": out}
 
     async def repo(self, repo_key: str) -> dict:
         self._log("repo", repo_key)
@@ -84,6 +92,12 @@ class FakeMemoryClient:
     async def delete_repo(self, repo_key: str) -> dict:
         self._log("delete_repo", repo_key)
         place = f"repo:{repo_key}"
+        active = list(self._gw.running_sessions.get(place) or [])
+        if active:
+            raise APIError(
+                str({"error": "active_sessions_running", "active_sessions": active}),
+                409,
+            )
         before = self._place_counts().get(place, {})
         if place in self._gw.stubborn:
             raise APIError(str({"error": "not everything was forgotten", "left": before}), 409)
@@ -135,11 +149,20 @@ class FakeMemoryClient:
                 rows.append(row)
         return {"places": rows, "total": sum(r["total"] for r in rows)}
 
-    async def forget(self, what: str, key: str = "", project_id: str = "") -> dict:
-        self._log("forget", f"{what}:{key}")
+    async def forget(self, what: str, key: str = "", project_id: str = "",
+                     *, force: bool = False) -> dict:
+        self._log("forget", f"{what}:{key}{':force' if force else ''}")
         counts = self._place_counts()
         mine_places = self._gw.places.setdefault(self._uid, {})
-        touched = list(counts) if what == "all" else [key] if what == "place" else []
+        touched = list(counts) if what == "all" else [key] if what in ("place", "conversation") else []
+        active: list[str] = []
+        for k in touched:
+            active.extend(self._gw.running_sessions.get(k) or [])
+        if active and not force:
+            raise APIError(
+                str({"error": "active_sessions_running", "active_sessions": sorted(set(active))}),
+                409,
+            )
         stuck = [p for p in touched if p in self._gw.stubborn and p in counts]
         if stuck:   # the door names what it could not take, deletes nothing here
             left = {k: v for p in stuck for k, v in counts[p].items()}

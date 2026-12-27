@@ -22,7 +22,10 @@ from memory_places import (
     find_conversation,
     find_place,
     find_skeleton,
+    has_active_or_recent_sessions,
     is_orphan,
+    place_kind,
+    place_root,
     place_title,
     places,
 )
@@ -31,7 +34,14 @@ from models_everything import ForgetRecord, MemoryOverviewRecord
 
 def _place_line(p: dict) -> str:
     where = p.get("place")
-    note = " — code index deleted, memory left over" if is_orphan(p) else ""
+    kind = place_kind(p)
+    root = place_root(p)
+    if is_orphan(p):
+        note = " — code index deleted, memory left over"
+    elif kind == "workspace_root":
+        note = f" — workspace_root ({root})" if root else " — workspace_root"
+    else:
+        note = ""
     convs = len(p.get("conversations") or [])
     conv = f"; {convs} conversation(s) listed" if convs else ""
     return (f"• {place_title(p)} ({where}) — {int(p.get('total') or 0):,} records: "
@@ -59,7 +69,14 @@ async def fn_memory_overview(ctx, params: EmptyParams) -> ActionResult:
         return ActionResult.error(f"Failed to read your memory: {safe_err(e)}", retryable=True)
 
     rows = places(listing)
-    data = [{**p, "title": place_title(p), "orphan": is_orphan(p)} for p in rows]
+    data = [{
+        **p,
+        "title": place_title(p),
+        "repo_root": place_root(p),
+        "place_kind": place_kind(p),
+        "has_active_sessions": has_active_or_recent_sessions(p),
+        "orphan": is_orphan(p),
+    } for p in rows]
     total = int(listing.get("total") or sum(int(p.get("total") or 0) for p in rows))
     orphans = sum(1 for p in rows if is_orphan(p))
     record = MemoryOverviewRecord.model_validate({
@@ -127,10 +144,20 @@ async def fn_forget_memory(ctx, params: ForgetMemoryParams) -> ActionResult:
         return ActionResult.error(problem)
 
     name = _plain_name(what, key)
+    force = bool(getattr(params, "force", False))
     try:
-        result = await forget_and_verify(ctx, what, key, project_id)
+        result = await forget_and_verify(ctx, what, key, project_id, force=force)
     except Exception as e:
         return ActionResult.error(f"Failed to forget {name}: {safe_err(e)}", retryable=True)
+
+    active = result.get("active_sessions") or []
+    if active:
+        sids = ", ".join(active)
+        return ActionResult.error(
+            f"Refused to forget {name}: active running session(s) would be affected "
+            f"({sids}). Stop the session first or re-run forget_memory with force=True "
+            f"after explicit confirmation.",
+            retryable=False)
 
     if not result["verified"]:
         # ActionResult.error() carries no data, so what survived is named here.

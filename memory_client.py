@@ -304,16 +304,20 @@ class MemoryClient(GatewayClient):
         return await self._call("GET", f"{_BASE}/all", resource="memory",
                                 timeout=_ALL_TIMEOUT_S)
 
-    async def forget(self, what: str, key: str = "", project_id: str = "") -> dict:
+    async def forget(self, what: str, key: str = "", project_id: str = "",
+                     *, force: bool = False) -> dict:
         """Delete through the vault's one forget door and verify server-side.
 
         ``what``: place | conversation | law | evidence | reality | skeleton |
         graph | all. 200 ``{"ok", "forgotten", "left": {}, ...}``; a 409
-        (APIError) when anything was left behind."""
+        (APIError) when running sessions block the forget or anything was left behind."""
+        payload: dict = {"what": require(what, "what"), "key": key or "",
+                         "project_id": project_id or ""}
+        if force:
+            payload["force"] = True
         return await self._call(
             "POST", f"{_BASE}/forget",
-            json={"what": require(what, "what"), "key": key or "",
-                  "project_id": project_id or ""},
+            json=payload,
             resource="memory", timeout=_FORGET_TIMEOUT_S,
         )
 

@@ -21,6 +21,7 @@ from imperal_sdk.errors import APIError
 
 from memory_client import memory_api
 from memory_places import (
+    active_sessions_from_error,
     find_conversation,
     find_place,
     find_skeleton,
@@ -47,8 +48,11 @@ async def load_everything(ctx) -> dict | None:
 
 
 def _reply_or_left(e: APIError) -> dict:
-    """A 409 "not everything was forgotten" as a reply: nothing claimed, the
-    left-over named (parsed back from the error text, else the text itself)."""
+    """A 409 reply: either blocked by running sessions (``active_sessions``) or
+    "not everything was forgotten" (``left``)."""
+    active = active_sessions_from_error(e)
+    if active:
+        return {"ok": False, "deleted": False, "active_sessions": active, "left": {}}
     return {"ok": False, "deleted": False,
             "left": left_from_error(e) or {"unreported": str(e)[:200]}}
 
@@ -57,9 +61,9 @@ async def purge_repo(ctx, repo_key: str) -> dict:
     """Delete EVERY stored trace of one repo via a single direct gateway command.
 
     The gateway's ``DELETE /v1/memory/repo`` routes straight to the vault's one
-    forget door (``repo:<key>``), which removes every section atomically, stops
-    any running session on it, and verifies nothing is left (returning HTTP 409
-    with ``left`` if anything survived). No extra pre/post whole-memory reads.
+    forget door (``repo:<key>``). Active running sessions are NEVER terminated
+    by ``delete_repo`` — if any session is RUNNING, the gateway refuses with
+    HTTP 409 naming ``active_sessions``.
     """
     api = memory_api(ctx)
 
@@ -71,9 +75,10 @@ async def purge_repo(ctx, repo_key: str) -> dict:
         reply = _reply_or_left(e)
 
     left = flat_counts(reply.get("left") or {})
+    active_sessions = list(reply.get("active_sessions") or [])
     forgotten = flat_counts(reply.get("forgotten") or {})
     deleted = bool(reply.get("deleted") or reply.get("ok"))
-    verified = bool(reply.get("ok", deleted)) and not left
+    verified = bool(reply.get("ok", deleted)) and not left and not active_sessions
     notes_removed = int(forgotten.get("repos.notes") or 0)
     had_index = bool(forgotten.get("repos.code_index") or forgotten.get("code.files"))
 
@@ -86,28 +91,34 @@ async def purge_repo(ctx, repo_key: str) -> dict:
         "forgotten": forgotten,
         "records_removed": sum(forgotten.values()),
         "left": left,
+        "active_sessions": active_sessions,
         "still_listed": not verified,
         "verified": verified,
     }
 
 
-async def forget_and_verify(ctx, what: str, key: str = "", project_id: str = "") -> dict:
+async def forget_and_verify(ctx, what: str, key: str = "", project_id: str = "",
+                            *, force: bool = False) -> dict:
     """Send ONE direct forget command through the gateway's forget door.
 
-    The vault's forget door itself removes every section of ``what``/``key`` and
-    runs its own post-delete check, returning HTTP 409 with ``left`` when
-    anything survived. No redundant pre/post ``GET /v1/memory/all`` scans.
+    The vault's forget door refuses with HTTP 409 + ``active_sessions`` if any
+    RUNNING Temporal session would be affected unless ``force=True`` is passed,
+    and returns HTTP 409 + ``left`` if anything survived deletion.
     """
     api = memory_api(ctx)
     try:
-        reply = await api.forget(what, key, project_id) or {}
+        if force:
+            reply = await api.forget(what, key, project_id, force=True) or {}
+        else:
+            reply = await api.forget(what, key, project_id) or {}
     except APIError as e:
         if e.status_code != 409:
             raise
         reply = _reply_or_left(e)
 
     left = flat_counts(reply.get("left") or {})
-    ok = bool(reply.get("ok", not left)) and not left
+    active_sessions = list(reply.get("active_sessions") or [])
+    ok = bool(reply.get("ok", not left and not active_sessions)) and not left and not active_sessions
     total_after = reply.get("total_after")
     if total_after is None and what == "all" and ok:
         total_after = 0
@@ -119,6 +130,7 @@ async def forget_and_verify(ctx, what: str, key: str = "", project_id: str = "")
         "forgotten": (flat_counts(reply.get("forgotten") or {}) if isinstance(reply.get("forgotten"), dict)
                       else ({what: int(reply.get("forgotten") or 0)} if reply.get("forgotten") else {})),
         "left": left,
+        "active_sessions": active_sessions,
         "stopped_sessions": list(reply.get("stopped_sessions") or []),
         "caches_dropped": int(reply.get("caches_dropped") or 0),
         "verified": ok,

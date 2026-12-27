@@ -1,10 +1,10 @@
 {
   "manifest_schema_version": 3,
-  "sdk_version": "6.19.7",
+  "sdk_version": "5.15.1",
   "app_id": "memory-index",
-  "version": "1.4.1",
+  "version": "1.4.2",
   "name": "Memory & Index",
-  "description": "See and edit what Webbee remembers about your code — the code index (files, languages, symbols, commit) and the durable notes distilled while coding — and everything else Webbee holds about you (working memory, plans, conclusions, saved outputs, conversations), with one verified way to forget any of it.",
+  "description": "See and edit what Webbee remembers about your code — the code index (files, languages, symbols, commit) and the durable notes distilled while coding — plus project-layer memory, MemoryAccessPolicy controls for collaborators and agents, and everything else Webbee holds about you (working memory, plans, conclusions, saved outputs, conversations), with one verified way to forget any of it.",
   "icon": "icon.svg",
   "actions_explicit": true,
   "system": true,
@@ -256,6 +256,18 @@
                 ],
                 "default": null,
                 "title": "Has Notes"
+              },
+              "place_kind": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Place Kind"
               }
             },
             "required": [
@@ -2139,7 +2151,7 @@
     },
     {
       "name": "forget_memory",
-      "description": "Permanently forget part of what Webbee holds about the user — one repo or the account (every section of it), one conversation and what its session left, one rule, one conclusion, a reality matrix, one extension's data, a context-graph subject, or everything — through the vault's one forget door. A running Webbee session on it is stopped first. A fresh read of the whole memory afterwards confirms nothing is left. Use the exact keys memory_overview reports. Cannot be undone.",
+      "description": "Permanently forget part of what Webbee holds about the user — one repo or the account (every section of it), one conversation and what its session left, one rule, one conclusion, a reality matrix, one extension's data, a context-graph subject, or everything — through the vault's one forget door. A running Webbee session on it is stopped first. Use the exact keys memory_overview reports. Cannot be undone.",
       "action_type": "destructive",
       "chain_callable": true,
       "effects": [
@@ -2164,6 +2176,12 @@
             "description": "Only for what='evidence': the project the conclusion belongs to.",
             "title": "Project Id",
             "type": "string"
+          },
+          "force": {
+            "default": false,
+            "description": "Explicit confirmation to terminate RUNNING Temporal sessions in this place/conversation before forgetting. Default False: refuses with 409 Conflict and returns active session_ids.",
+            "title": "Force",
+            "type": "boolean"
           }
         },
         "required": [

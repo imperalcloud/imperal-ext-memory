@@ -244,3 +244,95 @@ async def test_delete_repo_reports_left_overs_from_the_reread(seeded, make_ctx):
     res = await h.fn_delete_repo(make_ctx(UID), h.DeleteRepoParams(repo="live01"))
     assert res.status == "error"
     assert "NOT confirmed" in res.error and "Working memory (turn notes)" in res.error
+
+
+# ── active-session protection (409 Conflict) & workspace_root identity ─
+
+@pytest.mark.asyncio
+async def test_forget_memory_blocks_running_sessions_by_default_and_allows_force(seeded, make_ctx):
+    seeded.running_sessions["repo:live01"] = ["marathon-imp_u_TEST-rlive01-sabc123"]
+    ctx = make_ctx(UID)
+
+    denied = await h.fn_forget_memory(ctx, h.ForgetMemoryParams(what="place", key="repo:live01"))
+    assert denied.status == "error"
+    assert denied.retryable is False
+    assert "marathon-imp_u_TEST-rlive01-sabc123" in denied.error
+    assert "force=True" in denied.error
+    assert "repo:live01" in seeded.places[UID]
+
+    forced = await h.fn_forget_memory(
+        ctx, h.ForgetMemoryParams(what="place", key="repo:live01", force=True)
+    )
+    assert forced.status == "success", forced.error
+    assert "repo:live01" not in seeded.places[UID]
+
+
+@pytest.mark.asyncio
+async def test_delete_repo_never_kills_running_session(seeded, make_ctx):
+    seeded.running_sessions["repo:live01"] = ["marathon-imp_u_TEST-rlive01-sabc123"]
+    res = await h.fn_delete_repo(make_ctx(UID), h.DeleteRepoParams(repo="wpanel"))
+    assert res.status == "error"
+    assert res.retryable is False
+    assert "marathon-imp_u_TEST-rlive01-sabc123" in res.error
+    assert "repo:live01" in seeded.places[UID]
+
+
+@pytest.mark.asyncio
+async def test_workspace_root_and_active_sessions_are_not_marked_orphan(gateway, make_ctx):
+    import time
+    now = time.time()
+    gateway.places[UID] = {
+        "repo:wsroot01": {
+            "counts": {"working.turn_memory": 42},
+            "root": "/Users/val-mac/Projects/imperal-cloud-main",
+            "conversations": [
+                {"id": "marathon-imp_u_TEST-rwsroot01-s98a5fd", "kind": "terminal",
+                 "title": "Master", "messages": 10, "updated_at": now - 60},
+            ],
+        },
+        "repo:oldgone02": {
+            "counts": {"goals.targets": 12},
+            "root": "/Users/val-mac/Projects/deleted-repo",
+            "conversations": [
+                {"id": "marathon-imp_u_TEST-roldgone02-s111111", "kind": "terminal",
+                 "title": "Ancient", "messages": 3, "updated_at": now - 30 * 86400},
+            ],
+        },
+    }
+    ctx = make_ctx(UID)
+
+    ov = await h.fn_memory_overview(ctx, h.EmptyParams())
+    assert ov.status == "success", ov.error
+    assert ov.data.orphan_count == 1
+    by_place = {p["place"]: p for p in ov.data.places}
+    assert by_place["repo:wsroot01"]["place_kind"] == "workspace_root"
+    assert by_place["repo:wsroot01"]["repo_root"] == "/Users/val-mac/Projects/imperal-cloud-main"
+    assert by_place["repo:wsroot01"]["orphan"] is False
+    assert by_place["repo:wsroot01"]["has_active_sessions"] is True
+    assert by_place["repo:oldgone02"]["orphan"] is True
+
+    out = tree(await _section(ctx))
+    assert "workspace_root (multi-repo workspace)" in out
+    assert "/Users/val-mac/Projects/imperal-cloud-main" in out
+    assert "code index deleted — memory left over" in out  # only for oldgone02
+
+
+@pytest.mark.asyncio
+async def test_list_repos_keeps_workspace_root_without_code_index(gateway, make_ctx):
+    f = gateway.file(UID, "ws8ff65fbc")
+    f["repo_root"] = "/Users/val-mac/Projects/imperal-cloud-main"
+    f["place_kind"] = "workspace_root"
+    f["entries"] = [{"note": "multi-repo workspace note", "citations": []}]
+    f["version"] = 1
+
+    res = await h.fn_list_repos(make_ctx(UID), h.EmptyParams())
+    assert res.status == "success", res.error
+    assert len(res.data) == 1
+    item = res.data[0]
+    assert item["repo_key"] == "ws8ff65fbc"
+    assert item["repo_root"] == "/Users/val-mac/Projects/imperal-cloud-main"
+    assert item["place_kind"] == "workspace_root"
+    assert item["has_index"] is False
+    assert item["has_notes"] is True
+    assert "imperal-cloud-main" in res.summary
+    assert "workspace_root" in res.summary
