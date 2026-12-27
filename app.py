@@ -54,7 +54,7 @@ MAX_ENTRIES = 40                        # core.repo_memory.MAX_ENTRIES
 NOTE_CHARS = 400                        # core.repo_memory._NOTE_CHARS
 
 ext = Extension(
-    "memory-index", version="1.3.3",
+    "memory-index", version="1.4.0",
     # Federal-rigor scope surface (I-SCOPES-DECLARED-NOT-WILDCARD): this app
     # reads the caller's own code index and edits the caller's own durable
     # notes — declare exactly that, never a wildcard, for a system app that
@@ -64,9 +64,10 @@ ext = Extension(
     description=(
         "See and edit what Webbee remembers about your code — the code index "
         "(files, languages, symbols, commit) and the durable notes distilled "
-        "while coding — and everything else Webbee holds about you (working "
-        "memory, plans, conclusions, saved outputs, conversations), with one "
-        "verified way to forget any of it."
+        "while coding — plus project-layer memory, MemoryAccessPolicy controls "
+        "for collaborators and agents, and everything else Webbee holds about you "
+        "(working memory, plans, conclusions, saved outputs, conversations), with "
+        "one verified way to forget any of it."
     ),
     icon="icon.svg",
     actions_explicit=True,

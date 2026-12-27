@@ -69,6 +69,29 @@ from handlers_recall import (  # noqa: F401
     RecallContextParams,
     fn_recall_context,
 )
+from handlers_project import (  # noqa: F401
+    AddProjectNoteParams,
+    BindProjectRepoParams,
+    DeleteProjectNoteParams,
+    ProjectReadParams,
+    UnbindProjectRepoParams,
+    fn_add_project_note,
+    fn_bind_project_repo,
+    fn_delete_project_note,
+    fn_list_project_notes,
+    fn_list_project_repos,
+    fn_unbind_project_repo,
+)
+from handlers_policy import (  # noqa: F401
+    AgentPolicyReadParams,
+    EmptyPolicyParams,
+    SetAgentMemoryPolicyParams,
+    SetMemoryPreferencesParams,
+    fn_get_agent_memory_policy,
+    fn_get_memory_preferences,
+    fn_set_agent_memory_policy,
+    fn_set_memory_preferences,
+)
 
 __all__ = [
     "AddNoteParams", "DeleteNoteParams", "DeleteRepoParams", "EditNoteParams",
@@ -80,4 +103,11 @@ __all__ = [
     "ListUserFactsParams", "AddUserFactParams", "EditUserFactParams", "DeleteUserFactParams",
     "fn_list_user_facts", "fn_add_user_fact", "fn_edit_user_fact", "fn_delete_user_fact",
     "RecallContextParams", "fn_recall_context",
+    "ProjectReadParams", "BindProjectRepoParams", "UnbindProjectRepoParams",
+    "AddProjectNoteParams", "DeleteProjectNoteParams",
+    "fn_list_project_repos", "fn_bind_project_repo", "fn_unbind_project_repo",
+    "fn_list_project_notes", "fn_add_project_note", "fn_delete_project_note",
+    "EmptyPolicyParams", "SetMemoryPreferencesParams", "AgentPolicyReadParams",
+    "SetAgentMemoryPolicyParams", "fn_get_memory_preferences", "fn_set_memory_preferences",
+    "fn_get_agent_memory_policy", "fn_set_agent_memory_policy",
 ]

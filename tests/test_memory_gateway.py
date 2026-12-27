@@ -22,7 +22,10 @@ def gw(monkeypatch):
 
     @asynccontextmanager
     async def fake_pool(*_a, **_kw):
-        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as c:
+        client_kw = {"transport": httpx.MockTransport(handler)}
+        if "timeout" in _kw:
+            client_kw["timeout"] = _kw["timeout"]
+        async with httpx.AsyncClient(**client_kw) as c:
             yield c
 
     monkeypatch.setattr(_gateway, "shared_http", fake_pool)
@@ -194,3 +197,21 @@ async def test_code_reads_go_through_the_gateway_as_the_acting_user(gw):
     assert calls[-1].url.params["limit"] == "50"
     await c.code_contracts()
     assert all(r.headers["X-Acting-User"] == "imp_u_OWNER00000" and "user_id" not in r.url.params for r in calls)
+
+
+@pytest.mark.asyncio
+async def test_everything_and_forget_use_extended_timeouts(gw):
+    """Whole-memory reads wait past the gateway's 30s vault budget; forgets wait 120s."""
+    from memory_client import _ALL_TIMEOUT_S, _FORGET_TIMEOUT_S
+    calls, routes = gw
+    routes[("GET", "/v1/memory/all")] = httpx.Response(200, json={"places": [], "total": 0})
+    routes[("DELETE", "/v1/memory/repo")] = httpx.Response(200, json={"repo_key": "abc", "deleted": True})
+    routes[("POST", "/v1/memory/forget")] = httpx.Response(200, json={"ok": True, "forgotten": {}, "left": {}})
+    c = _client()
+    await c.everything()
+    await c.delete_repo("abc")
+    await c.forget("place", "repo:abc")
+    timeouts = [r.extensions["timeout"]["read"] for r in calls]
+    assert timeouts == [_ALL_TIMEOUT_S, _FORGET_TIMEOUT_S, _FORGET_TIMEOUT_S]
+    assert _ALL_TIMEOUT_S >= 30.0
+

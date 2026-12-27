@@ -35,17 +35,20 @@ from app import (
     safe_err,
 )
 from handlers_params import DeleteRepoParams
-from memory_places import describe, is_orphan, place_title, places, repo_key_of
+from memory_places import describe, place_title, places, repo_key_of
 from models import PurgeRecord
 
 
-def _orphans(listing) -> list[dict]:
-    """Repo places of the whole memory with no index or notes file any more, in
-    the shape ``pick`` resolves (key, path, plus the title as a path fragment)."""
+def _repo_places(listing) -> list[dict]:
+    """Every repo place of the whole memory, in the shape ``pick`` resolves (key,
+    path, plus the title as a path fragment). All of them, not only the ones with
+    no index left: a repo the panel lists may be held only there (live 12-18: the
+    panel showed fc9360196fcd and the delete answered "No repo matches")."""
     return [{"_repo_key": repo_key_of(p),
              "repo_root": str(p.get("root") or p.get("title") or ""),
              "_title": place_title(p)}
-            for p in places(listing) if is_orphan(p) and repo_key_of(p)]
+            for p in places(listing)
+            if str(p.get("place") or "").startswith("repo:") and repo_key_of(p)]
 
 
 @chat.function(
@@ -83,16 +86,23 @@ async def fn_delete_repo(ctx, params: DeleteRepoParams) -> ActionResult:
 
     # Resolve across every store: a repo may exist only as an index, only as
     # notes (sets whose repo_key predates the current formula), or only as
-    # memory left over after its index was deleted (an orphan place). Matching
-    # one store alone would make the others unerasable — precisely the
-    # leftovers this tool exists to remove.
+    # memory held only as a place of the whole memory. Matching one store
+    # alone would make the others unerasable — precisely the leftovers this
+    # tool exists to remove.
     idx = pick(indexes, want)
     mem = pick(memories, want)
-    orphans = _orphans(await load_everything(ctx)) if not (idx or mem) else []
-    orphan = pick(orphans, want) if orphans else None
+    listing = await load_everything(ctx) if not (idx or mem) else None
+    held = _repo_places(listing) if listing else []
+    orphan = pick(held, want) if held else None
     chosen = idx or mem or orphan
     if chosen is None:
-        pool = indexes + memories + orphans
+        if not (idx or mem) and listing is None:
+            # The whole-memory read failed: "no such repo" would be a guess.
+            return ActionResult.error(
+                f"Could not read your whole memory right now, so '{want}' could not "
+                f"be looked up — nothing was erased. Try again in a moment.",
+                retryable=True)
+        pool = indexes + memories + held
         return ActionResult.error(
             f"No repo matches '{want}'. Known: {known_repos(pool)}"
             if pool else "No repo memory stored yet — nothing to erase.")

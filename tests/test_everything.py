@@ -200,6 +200,42 @@ async def test_delete_repo_erases_an_orphan_by_key(seeded, make_ctx):
 
 
 @pytest.mark.asyncio
+async def test_delete_repo_finds_a_repo_held_only_as_a_place(seeded, make_ctx, monkeypatch):
+    """Live 12-18: the panel listed fc9360196fcd, the delete said "No repo matches".
+    A repo place the whole memory holds is erasable by its key even when it is
+    neither in the index list nor an orphan."""
+    import handlers_purge
+    seeded.places[UID]["repo:fc9360196fcd"] = {"counts": {"graph.context_events": 9},
+                                               "root": "/root/wt-old"}
+    real = handlers_purge.load_everything
+
+    async def _flagged_indexed(ctx):   # the vault says its code index exists: not an orphan
+        listing = await real(ctx)
+        for p in listing["places"]:
+            if p.get("place") == "repo:fc9360196fcd":
+                p["indexed_repo"] = True
+        return listing
+    monkeypatch.setattr(handlers_purge, "load_everything", _flagged_indexed)
+    res = await h.fn_delete_repo(make_ctx(UID), h.DeleteRepoParams(repo="fc9360196fcd"))
+    assert res.status == "success", res.error
+    assert "repo:fc9360196fcd" not in seeded.places[UID]
+
+
+@pytest.mark.asyncio
+async def test_delete_repo_says_could_not_read_when_the_whole_memory_fails(
+        seeded, make_ctx, monkeypatch):
+    """An outage of the whole-memory read is never answered as "No repo matches"."""
+    import handlers_purge
+
+    async def _down(ctx):
+        return None
+    monkeypatch.setattr(handlers_purge, "load_everything", _down)
+    res = await h.fn_delete_repo(make_ctx(UID), h.DeleteRepoParams(repo="fc9360196fcd"))
+    assert res.status == "error"
+    assert "Could not read your whole memory" in res.error and "No repo matches" not in res.error
+
+
+@pytest.mark.asyncio
 async def test_delete_repo_reports_left_overs_from_the_reread(seeded, make_ctx):
     seeded.stubborn.add("repo:live01")
     res = await h.fn_delete_repo(make_ctx(UID), h.DeleteRepoParams(repo="live01"))
